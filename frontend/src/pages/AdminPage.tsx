@@ -10,7 +10,6 @@ import {
   GamesWorkspace,
   ChannelsWorkspace,
 } from '../components/admin/NativeAdminModules';
-import { KycManagementPage } from './KycManagementPage';
 import { ExchangeOperationsWorkspace } from '../components/admin/ExchangeOperationsWorkspace';
 import {
   AdminOverviewResponse,
@@ -37,7 +36,6 @@ export type AdminTab =
   | 'deposits'
   | 'withdrawals'
   | 'applications'
-  | 'kyc'
   | 'exchange'
   | 'games'
   | 'discord'
@@ -51,7 +49,6 @@ const VALID_ADMIN_TABS: AdminTab[] = [
   'deposits',
   'withdrawals',
   'applications',
-  'kyc',
   'exchange',
   'games',
   'discord',
@@ -292,7 +289,6 @@ export const AdminPage: React.FC<{ defaultTab?: AdminTab }> = ({ defaultTab = 'o
           { key: 'deposits', label: 'Manual IRT Deposits', icon: '💳' },
           { key: 'withdrawals', label: 'Withdrawal Queue', icon: '💸' },
           { key: 'applications', label: 'Member Applications', icon: '📋' },
-          { key: 'kyc', label: 'KYC Management', icon: '🪪' },
           { key: 'exchange', label: 'Marketplace Oversight', icon: '🪙' },
           { key: 'games', label: 'Games & Services', icon: '🎮' },
           { key: 'discord', label: 'Discord Channels', icon: '💬' },
@@ -908,12 +904,6 @@ export const AdminPage: React.FC<{ defaultTab?: AdminTab }> = ({ defaultTab = 'o
         <ApplicationsWorkspace embedded={true} />
       )}
 
-      {/* ───────────────────────────────────────────────────────────────────────────── */}
-      {/* TAB: KYC MANAGEMENT                                                           */}
-      {/* ───────────────────────────────────────────────────────────────────────────── */}
-      {activeTab === 'kyc' && (
-        <KycManagementPage embedded={true} />
-      )}
 
       {/* ───────────────────────────────────────────────────────────────────────────── */}
       {/* TAB: GAMES & SERVICES                                                         */}

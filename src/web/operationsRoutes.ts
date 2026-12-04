@@ -13,7 +13,13 @@ import { Router, Request, Response } from 'express';
 import path from 'path';
 import fs from 'fs';
 import prisma from '../database/db';
-import { requireAuth, requireCsrf, AuthenticatedRequest } from './middleware/auth';
+import {
+  requireAuth,
+  requireCsrf,
+  requireLivePermission,
+  requireKycReviewerAccess,
+  AuthenticatedRequest,
+} from './middleware/auth';
 import { authorize } from '../services/authorizationService';
 import { Permission } from '../services/permissionTypes';
 import { reviewRunProof, resolveOrderDispute, getDisputesForUser } from '../services/orderDisputeService';
@@ -82,34 +88,9 @@ async function requireLiveManagementAccess(req: Request, res: Response, next: ()
   next();
 }
 
-/**
- * Higher-order middleware to require specific live server-authoritative permissions.
- */
-function requireLivePermission(permissions: Permission | Permission[]) {
-  return async (req: Request, res: Response, next: () => void): Promise<void> => {
-    const user = (req as AuthenticatedRequest).user;
-    if (!user) {
-      res.status(401).json({ error: 'AUTHENTICATION_REQUIRED', message: 'Authentication required' });
-      return;
-    }
-    const perms = Array.isArray(permissions) ? permissions : [permissions];
-    for (const p of perms) {
-      const auth = await authorize(user.discordId, p);
-      if (auth.allowed) {
-        return next();
-      }
-    }
-    res.status(403).json({
-      error: 'PERMISSION_DENIED',
-      message: `Access Denied: Required permission (${perms.join(', ')}) not granted or revoked.`,
-    });
-  };
-}
-
 // Aliases for compatibility
 const requireStaffAccess = requireLiveStaffAccess;
 const requireManagementAccess = requireLiveManagementAccess;
-const requireKycReviewerAccess = requireLivePermission(Permission.SENSITIVE_IDENTITY_REVIEW);
 
 // ═════════════════════════════════════════════════════════════════════════════
 // 1. STAFF PORTAL ENDPOINTS (/api/staff/*)
@@ -1543,33 +1524,51 @@ operationsRouter.post('/management/disputes/:id/resolve', requireAuth, requireLi
 
 /**
  * GET /management/kyc/applications — Secure list of KYC and pilot identity applications
- * Strictly guarded by Permission.SENSITIVE_IDENTITY_REVIEW (Manager/Owner only).
+ * Strictly guarded by Permission.SENSITIVE_IDENTITY_REVIEW (Owner, Admin, Management/manager only).
  */
 operationsRouter.get('/management/kyc/applications', requireAuth, requireKycReviewerAccess, async (req: Request, res: Response): Promise<void> => {
   try {
     const status = req.query.status ? String(req.query.status) : undefined;
     const category = req.query.category ? String(req.query.category) : undefined;
+    const search = req.query.search ? String(req.query.search).trim() : '';
     const page = Math.max(1, Number(req.query.page) || 1);
     const limit = Math.min(50, Math.max(1, Number(req.query.limit) || 15));
     const skip = (page - 1) * limit;
 
     const where: any = {
-      OR: [
-        { category: { in: ['pilot', 'exchanger', 'advertiser'] } },
-        { identityStatus: { not: 'none' } },
+      AND: [
+        {
+          OR: [
+            { category: { in: ['pilot', 'exchanger', 'advertiser'] } },
+            { identityStatus: { not: 'none' } },
+          ],
+        },
       ],
     };
 
     if (category) {
-      where.category = category;
+      where.AND.push({ category });
     }
 
     if (status && status !== 'all') {
       if (status === 'pending') {
-        where.status = { in: ['pending', 'under_review', 'awaiting_identity_verification', 'info_requested'] };
+        where.AND.push({ status: { in: ['pending', 'under_review', 'awaiting_identity_verification', 'info_requested'] } });
       } else {
-        where.status = status;
+        where.AND.push({ status });
       }
+    }
+
+    if (search) {
+      const numericId = Number(search.replace(/^#/, ''));
+      const searchOr: any[] = [
+        { userId: { contains: search } },
+        { user: { username: { contains: search } } },
+        { user: { displayName: { contains: search } } },
+      ];
+      if (!isNaN(numericId) && Number.isInteger(numericId) && numericId > 0) {
+        searchOr.push({ id: numericId });
+      }
+      where.AND.push({ OR: searchOr });
     }
 
     const [total, applications] = await Promise.all([
@@ -1609,6 +1608,8 @@ operationsRouter.get('/management/kyc/applications', requireAuth, requireKycRevi
       return {
         id: app.id,
         userId: app.userId,
+        username: app.user.username,
+        displayName: app.user.displayName,
         applicant: {
           discordId: app.user.discordId,
           username: app.user.username,
@@ -1621,10 +1622,12 @@ operationsRouter.get('/management/kyc/applications', requireAuth, requireKycRevi
         status: app.status,
         identityStatus: app.identityStatus,
         pilotVerificationStatus: pVerif?.status || 'none',
+        verificationStatus: pVerif?.status || 'none',
         hasIdentityDoc: Boolean(pVerif?.identityDocumentRef || parsedQualifications?.identityDocumentRef),
         hasPassportDoc: Boolean(pVerif?.passportDocumentRef || parsedQualifications?.passportDocumentRef),
         hasSelfieDoc: Boolean(pVerif?.selfieDocumentRef || parsedQualifications?.selfieDocumentRef),
         submittedAt: app.submittedAt,
+        createdAt: app.submittedAt,
         reviewedAt: app.reviewedAt,
         reviewedBy: app.reviewedBy ? { username: app.reviewedBy.username, displayName: app.reviewedBy.displayName } : null,
         rejectionReason: app.rejectionReason,
@@ -1715,11 +1718,24 @@ operationsRouter.get('/management/kyc/applications/:id', requireAuth, requireKyc
       selfieDoc: pilotVerification?.selfieDocumentRef || qualifications?.selfieDocumentRef || null,
     };
 
+    const mappedAuditLogs = auditLogs.map((l) => ({
+      id: l.id,
+      actorId: l.actorId,
+      action: l.action,
+      reason: l.reason,
+      createdAt: l.createdAt,
+    }));
+
     res.json({
       success: true,
       application: {
         id: application.id,
         userId: application.userId,
+        username: application.user.username,
+        displayName: application.user.displayName,
+        phoneNumber: application.user.phoneNumber || qualifications?.phoneNumber || null,
+        telegramUsername: application.user.telegramUsername || null,
+        whatsappNumber: application.user.whatsappNumber || null,
         applicant: application.user,
         category: application.category,
         gameSlug: application.gameSlug,
@@ -1729,11 +1745,14 @@ operationsRouter.get('/management/kyc/applications/:id', requireAuth, requireKyc
         status: application.status,
         identityStatus: application.identityStatus,
         pilotVerificationStatus: pilotVerification?.status || 'none',
+        verificationStatus: pilotVerification?.status || 'none',
         qualifications,
         supplementalInfo: application.supplementalInfo,
         rejectionReason: application.rejectionReason,
         reviewNotes: application.reviewNotes,
+        reviewNote: application.reviewNotes,
         submittedAt: application.submittedAt,
+        createdAt: application.submittedAt,
         infoRequestedAt: application.infoRequestedAt,
         infoRespondedAt: application.infoRespondedAt,
         reviewedAt: application.reviewedAt,
@@ -1761,13 +1780,8 @@ operationsRouter.get('/management/kyc/applications/:id', requireAuth, requireKyc
         passportDocKey: documents.passportDoc ? path.basename(documents.passportDoc) : null,
         selfieDocKey: documents.selfieDoc ? path.basename(documents.selfieDoc) : null,
       },
-      auditHistory: auditLogs.map((l) => ({
-        id: l.id,
-        actorId: l.actorId,
-        action: l.action,
-        reason: l.reason,
-        createdAt: l.createdAt,
-      })),
+      auditHistory: mappedAuditLogs,
+      auditTrail: mappedAuditLogs,
     });
   } catch (err: any) {
     console.error('[Operations] KYC application detail error:', err);

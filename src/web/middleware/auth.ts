@@ -6,6 +6,8 @@ import { Request, Response, NextFunction } from 'express';
 import crypto from 'crypto';
 import prisma from '../../database/db';
 import { User, UserRole } from '@prisma/client';
+import { authorize } from '../../services/authorizationService';
+import { Permission } from '../../services/permissionTypes';
 
 export type AuthenticatedUser = User & {
   userRoles: UserRole[];
@@ -155,3 +157,39 @@ export function requireCsrf(req: Request, res: Response, next: NextFunction): vo
 
   next();
 }
+
+/**
+ * Live server-authoritative RBAC middleware.
+ * Evaluates Permission(s) directly via authorize() against current DB userRoles.
+ */
+export function requireLivePermission(permissions: Permission | Permission[]) {
+  return async (req: Request, res: Response, next: NextFunction): Promise<void> => {
+    const user = (req as AuthenticatedRequest).user;
+    if (!user) {
+      res.status(401).json({
+        error: 'AUTHENTICATION_REQUIRED',
+        message: 'Authentication required',
+      });
+      return;
+    }
+
+    const perms = Array.isArray(permissions) ? permissions : [permissions];
+    for (const p of perms) {
+      const auth = await authorize(user.discordId, p);
+      if (auth.allowed) {
+        return next();
+      }
+    }
+
+    res.status(403).json({
+      error: 'PERMISSION_DENIED',
+      message: `Access Denied: Required permission (${perms.join(', ')}) not granted or revoked.`,
+    });
+  };
+}
+
+/**
+ * Centralized administrative KYC Review & Identity Document access guard.
+ * Enforces Permission.SENSITIVE_IDENTITY_REVIEW (Owner, Admin, Management/manager only).
+ */
+export const requireKycReviewerAccess = requireLivePermission(Permission.SENSITIVE_IDENTITY_REVIEW);

@@ -121,7 +121,7 @@ async function run() {
     assert.strictEqual(kycAuth.allowed, false);
   });
 
-  await it('Manager holds order operational edit and user ban, but denied withdrawal payout and deposit review', async () => {
+  await it('Manager holds order operational edit, user ban, and KYC review, but denied withdrawal payout and deposit review', async () => {
     const editAuth = await authorize(testManagerId, Permission.ORDER_EDIT_OPERATIONAL);
     assert.strictEqual(editAuth.allowed, true);
 
@@ -138,7 +138,7 @@ async function run() {
     assert.strictEqual(depositAuth.allowed, false);
 
     const kycAuth = await authorize(testManagerId, Permission.SENSITIVE_IDENTITY_REVIEW);
-    assert.strictEqual(kycAuth.allowed, false);
+    assert.strictEqual(kycAuth.allowed, true);
   });
 
   await it('Admin holds KYC review, deposit review, withdrawal metadata review, but denied Owner controls', async () => {

@@ -102,7 +102,7 @@ function sendReactEntry(_req: express.Request, res: express.Response): void {
 const reactPages = [
   '/', '/rules', '/privacy', '/discord-commands', '/dashboard', '/wallet', '/withdraw', '/profile', '/profile/kyc',
   '/booster/settings', '/settings', '/advertiser', '/exchange', '/exchange/dashboard', '/exchanger',
-  '/orders', '/staff', '/management', '/management/orders', '/management/kyc',
+  '/orders', '/staff', '/management', '/management/orders', '/KYCreview',
   '/admin', '/management/applications', '/admin/applications', '/admin/games',
   '/admin/discord', '/admin/orders', '/owner', '/owner/orders', '/owner/finance',
   '/owner/games', '/owner/discord', '/owner/users', '/owner/website', '/owner/exchange',

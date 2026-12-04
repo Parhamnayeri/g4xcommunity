@@ -555,6 +555,141 @@ async function runPhase7OperationsSuite() {
       console.log(`  ✓ Gate confirmed disabled: ${gate.name} (live=${gate.isLive})`);
     }
 
+    // -------------------------------------------------------------------------
+    // TEST 9: Centralized /KYCreview Route & Complete KYC RBAC Matrix
+    // -------------------------------------------------------------------------
+    console.log('\n[Test 9] Testing complete KYC RBAC matrix across all roles and endpoints...');
+
+    const pureManagerId = `phase7_pure_mgr_${timestamp}`;
+    const testPilotId = `phase7_pilot_${timestamp}`;
+    const testAdvId = `phase7_adv_${timestamp}`;
+    const testExchangerId = `phase7_exch_${timestamp}`;
+
+    for (const r of ['pilot', 'advertiser', 'exchanger']) {
+      await prisma.role.upsert({
+        where: { roleKey: r },
+        update: {},
+        create: { roleKey: r, name: `${r.toUpperCase()} Role` },
+      });
+    }
+
+    await prisma.user.create({
+      data: {
+        discordId: pureManagerId,
+        username: `pure_mgr_${timestamp}`,
+        userRoles: { create: [{ roleKey: 'manager' }] },
+      },
+    });
+    await prisma.user.create({
+      data: {
+        discordId: testPilotId,
+        username: `pilot_${timestamp}`,
+        userRoles: { create: [{ roleKey: 'pilot' }] },
+      },
+    });
+    await prisma.user.create({
+      data: {
+        discordId: testAdvId,
+        username: `adv_${timestamp}`,
+        userRoles: { create: [{ roleKey: 'advertiser' }] },
+      },
+    });
+    await prisma.user.create({
+      data: {
+        discordId: testExchangerId,
+        username: `exch_${timestamp}`,
+        userRoles: { create: [{ roleKey: 'exchanger' }] },
+      },
+    });
+
+    const ownerAgent = await createAuthenticatedAgent(testOwnerId);
+    const pureManagerAgent = await createAuthenticatedAgent(pureManagerId);
+    const pilotAgent = await createAuthenticatedAgent(testPilotId);
+    const advAgent = await createAuthenticatedAgent(testAdvId);
+    const exchangerAgent = await createAuthenticatedAgent(testExchangerId);
+
+    const authorizedAgents = [
+      { label: 'owner', ctx: ownerAgent },
+      { label: 'admin', ctx: adminAgent },
+      { label: 'manager', ctx: pureManagerAgent },
+    ];
+    const deniedAgents = [
+      { label: 'staff', ctx: staffAgent },
+      { label: 'booster', ctx: boosterAgent },
+      { label: 'pilot', ctx: pilotAgent },
+      { label: 'advertiser', ctx: advAgent },
+      { label: 'exchanger', ctx: exchangerAgent },
+    ];
+
+    // 9a: Authorized roles (owner, admin, manager-only) succeed on all KYC read/search endpoints
+    for (const { label, ctx } of authorizedAgents) {
+      const listRes = await ctx.agent.get(`/api/management/kyc/applications?search=booster_${timestamp}`);
+      assert.strictEqual(listRes.status, 200, `${label} must access GET /api/management/kyc/applications with search`);
+      assert.ok(
+        Array.isArray(listRes.body.applications) && listRes.body.applications.some((a: any) => a.id === appA.id),
+        `${label} search must find appA by applicant username`
+      );
+
+      const detailRes = await ctx.agent.get(`/api/management/kyc/applications/${appA.id}`);
+      assert.strictEqual(detailRes.status, 200, `${label} must access GET /api/management/kyc/applications/:id`);
+
+      const docRes = await ctx.agent.get(`/api/management/kyc/applications/${appA.id}/documents/identityDoc`);
+      assert.strictEqual(docRes.status, 200, `${label} must access GET /api/management/kyc/applications/:id/documents/:docType`);
+
+      const userKycRes = await ctx.agent.get(`/api/admin/kyc/users/${testBoosterId}`);
+      assert.strictEqual(userKycRes.status, 200, `${label} must access GET /api/admin/kyc/users/:discordId`);
+
+      const assistRes = await ctx.agent
+        .post(`/api/admin/kyc/users/${testBoosterId}/assist`)
+        .set('x-csrf-token', ctx.csrfToken || '')
+        .send({ adminNotes: `Reviewed by ${label}` });
+      assert.strictEqual(assistRes.status, 200, `${label} must access POST /api/admin/kyc/users/:discordId/assist`);
+
+      const dmRes = await ctx.agent
+        .post(`/api/admin/users/${testBoosterId}/send-kyc-dm`)
+        .set('x-csrf-token', ctx.csrfToken || '')
+        .send({});
+      assert.strictEqual(dmRes.status, 200, `${label} must access POST /api/admin/users/:discordId/send-kyc-dm`);
+
+      const exchKycRes = await ctx.agent.get('/api/admin/exchange/kyc-requests');
+      assert.strictEqual(exchKycRes.status, 200, `${label} must access GET /api/admin/exchange/kyc-requests`);
+    }
+
+    // 9b: Unauthenticated caller receives 401 across all KYC endpoints
+    const unauthKycEndpoints: Array<{ method: 'get' | 'post' | 'patch'; url: string }> = [
+      { method: 'get', url: '/api/management/kyc/applications' },
+      { method: 'get', url: `/api/management/kyc/applications/${appA.id}` },
+      { method: 'get', url: `/api/management/kyc/applications/${appA.id}/documents/identityDoc` },
+      { method: 'post', url: `/api/management/kyc/applications/${appA.id}/decision` },
+      { method: 'get', url: `/api/admin/kyc/users/${testBoosterId}` },
+      { method: 'post', url: `/api/admin/kyc/users/${testBoosterId}/assist` },
+      { method: 'post', url: `/api/admin/users/${testBoosterId}/send-kyc-dm` },
+      { method: 'get', url: '/api/admin/exchange/kyc-requests' },
+      { method: 'patch', url: '/api/admin/exchange/kyc-requests/nonexistent' },
+    ];
+    for (const ep of unauthKycEndpoints) {
+      const r = await (request(app)[ep.method](ep.url) as any);
+      assert.strictEqual(r.status, 401, `Unauthenticated ${ep.method.toUpperCase()} ${ep.url} must return 401`);
+    }
+
+    // 9c: Denied roles (staff, booster, pilot, advertiser, exchanger) receive 403 across all KYC endpoints
+    for (const { label, ctx } of deniedAgents) {
+      for (const ep of unauthKycEndpoints) {
+        const reqBuilder = (ctx.agent[ep.method](ep.url) as any).set('x-csrf-token', ctx.csrfToken || '');
+        const r = ep.method === 'get' ? await reqBuilder : await reqBuilder.send({ decision: 'verify_identity' });
+        assert.strictEqual(r.status, 403, `Role '${label}' must receive 403 on ${ep.method.toUpperCase()} ${ep.url}`);
+      }
+    }
+
+    // 9d: Verify /KYCreview SPA entrypoint serves HTML when frontend build is present
+    const distIndexPath = path.join(process.cwd(), 'frontend', 'dist', 'index.html');
+    if (fs.existsSync(distIndexPath)) {
+      const kycPageRes = await pureManagerAgent.agent.get('/KYCreview');
+      assert.strictEqual(kycPageRes.status, 200, 'Canonical /KYCreview SPA route must respond with 200');
+    }
+
+    console.log('✓ Complete KYC RBAC matrix verified (owner/admin/manager=200, unauth=401, staff/booster/pilot/advertiser/exchanger=403)');
+
     console.log('\n============================================================');
     console.log('--- ALL WEBSITE PHASE 7 OPERATIONS TESTS PASSED (100%) ---');
     console.log('============================================================\n');
@@ -572,8 +707,46 @@ async function runPhase7OperationsSuite() {
     await prisma.orderRun.deleteMany({ where: { order: { orderRef: { startsWith: 'ORD-P7-' } } } }).catch(() => {});
     await prisma.order.deleteMany({ where: { orderRef: { startsWith: 'ORD-P7-' } } }).catch(() => {});
     await prisma.registrationApplication.deleteMany({ where: { userId: { in: [testBoosterId, testStaffId, testManagerId, tempManagerId] } } }).catch(() => {});
-    await prisma.userRole.deleteMany({ where: { userId: { in: [testBoosterId, testStaffId, testAdminId, testManagerId, testOwnerId, tempManagerId] } } }).catch(() => {});
-    await prisma.user.deleteMany({ where: { discordId: { in: [testBoosterId, testStaffId, testAdminId, testManagerId, testOwnerId, tempManagerId] } } }).catch(() => {});
+    await prisma.userRole
+      .deleteMany({
+        where: {
+          userId: {
+            in: [
+              testBoosterId,
+              testStaffId,
+              testAdminId,
+              testManagerId,
+              testOwnerId,
+              tempManagerId,
+              `phase7_pure_mgr_${timestamp}`,
+              `phase7_pilot_${timestamp}`,
+              `phase7_adv_${timestamp}`,
+              `phase7_exch_${timestamp}`,
+            ],
+          },
+        },
+      })
+      .catch(() => {});
+    await prisma.user
+      .deleteMany({
+        where: {
+          discordId: {
+            in: [
+              testBoosterId,
+              testStaffId,
+              testAdminId,
+              testManagerId,
+              testOwnerId,
+              tempManagerId,
+              `phase7_pure_mgr_${timestamp}`,
+              `phase7_pilot_${timestamp}`,
+              `phase7_adv_${timestamp}`,
+              `phase7_exch_${timestamp}`,
+            ],
+          },
+        },
+      })
+      .catch(() => {});
   }
 }
 

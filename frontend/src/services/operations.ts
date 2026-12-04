@@ -302,12 +302,14 @@ export async function resolveManagementDispute(
 export async function fetchKycApplications(params?: {
   category?: string;
   status?: string;
+  search?: string;
   page?: number;
   limit?: number;
 }): Promise<{ applications: KycApplicationItem[]; pagination: PaginationMeta }> {
   const query = new URLSearchParams();
   if (params?.category) query.set('category', params.category);
   if (params?.status) query.set('status', params.status);
+  if (params?.search) query.set('search', params.search);
   if (params?.page) query.set('page', String(params.page));
   if (params?.limit) query.set('limit', String(params.limit));
 

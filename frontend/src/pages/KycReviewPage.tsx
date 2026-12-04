@@ -59,8 +59,17 @@ function renderQualifications(quals: any): React.ReactNode {
   return String(quals);
 }
 
-export const KycManagementPage: React.FC<{ embedded?: boolean }> = ({ embedded = false }) => {
-  const { user } = useAuth();
+export const KycReviewPage: React.FC = () => {
+  const { user, status, hasRole } = useAuth();
+  const canAccessKycReview = status === 'authenticated' && hasRole('owner', 'admin', 'manager');
+
+  useEffect(() => {
+    const prevTitle = document.title;
+    document.title = 'KYC Review | G4X Community';
+    return () => {
+      document.title = prevTitle;
+    };
+  }, []);
 
   // Queue State
   const [applications, setApplications] = useState<KycApplicationItem[]>([]);
@@ -68,9 +77,11 @@ export const KycManagementPage: React.FC<{ embedded?: boolean }> = ({ embedded =
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
-  // Filters
+  // Filters & Search
   const [categoryFilter, setCategoryFilter] = useState('');
   const [statusFilter, setStatusFilter] = useState('pending');
+  const [searchInput, setSearchInput] = useState('');
+  const [appliedSearch, setAppliedSearch] = useState('');
 
   // Detail & Decision Drawer
   const [selectedAppId, setSelectedAppId] = useState<number | null>(null);
@@ -84,6 +95,7 @@ export const KycManagementPage: React.FC<{ embedded?: boolean }> = ({ embedded =
   // Secure Document Viewer State
   const [activeDocRef, setActiveDocRef] = useState<string | null>(null);
   const [activeDocType, setActiveDocType] = useState<'identityDoc' | 'passportDoc' | 'selfieDoc' | null>(null);
+  const [docLoadError, setDocLoadError] = useState(false);
 
   // Assisted KYC & DM States
   const [showAssistModal, setShowAssistModal] = useState(false);
@@ -91,7 +103,7 @@ export const KycManagementPage: React.FC<{ embedded?: boolean }> = ({ embedded =
   const [dmFeedback, setDmFeedback] = useState<{ text: string; type: 'success' | 'error' } | null>(null);
 
   const handleSendKycDm = async () => {
-    if (!detail?.application?.userId) return;
+    if (!canAccessKycReview || !detail?.application?.userId) return;
     setSendingDm(true);
     setDmFeedback(null);
     try {
@@ -111,14 +123,16 @@ export const KycManagementPage: React.FC<{ embedded?: boolean }> = ({ embedded =
     }
   };
 
-  // Load Queue
+  // Load Queue (never executes when unauthorized)
   const loadQueue = useCallback(async (page: number = 1) => {
+    if (!canAccessKycReview) return;
     setLoading(true);
     setError(null);
     try {
       const res = await fetchKycApplications({
         category: categoryFilter || undefined,
         status: statusFilter || undefined,
+        search: appliedSearch || undefined,
         page,
         limit: 10,
       });
@@ -129,16 +143,19 @@ export const KycManagementPage: React.FC<{ embedded?: boolean }> = ({ embedded =
     } finally {
       setLoading(false);
     }
-  }, [categoryFilter, statusFilter]);
+  }, [canAccessKycReview, categoryFilter, statusFilter, appliedSearch]);
 
-  // Load Single Application Detail
+  // Load Single Application Detail (never executes when unauthorized)
   const loadDetail = useCallback(async (id: number) => {
+    if (!canAccessKycReview) return;
     setSelectedAppId(id);
     setDetailLoading(true);
     setDecisionFeedback(null);
+    setDmFeedback(null);
     setReviewerNotes('');
     setActiveDocRef(null);
     setActiveDocType(null);
+    setDocLoadError(false);
     try {
       const res = await fetchKycDetail(id);
       setDetail(res);
@@ -148,16 +165,23 @@ export const KycManagementPage: React.FC<{ embedded?: boolean }> = ({ embedded =
     } finally {
       setDetailLoading(false);
     }
-  }, []);
+  }, [canAccessKycReview]);
 
   useEffect(() => {
+    if (!canAccessKycReview) {
+      setApplications([]);
+      setSelectedAppId(null);
+      setDetail(null);
+      setLoading(false);
+      return;
+    }
     loadQueue(1);
-  }, [loadQueue]);
+  }, [canAccessKycReview, loadQueue]);
 
   // Handle Decision Submit
   const handleDecisionSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!selectedAppId) return;
+    if (!canAccessKycReview || !selectedAppId) return;
 
     if (decision === 'reject' && !reviewerNotes.trim()) {
       setDecisionFeedback({ text: 'Rejection reason is mandatory.', type: 'error' });
@@ -184,6 +208,46 @@ export const KycManagementPage: React.FC<{ embedded?: boolean }> = ({ embedded =
     }
   };
 
+  if (status === 'loading') {
+    return (
+      <div style={{ padding: '3rem' }}>
+        <LoadingState message="Verifying KYC compliance permissions..." />
+      </div>
+    );
+  }
+
+  if (!canAccessKycReview) {
+    return (
+      <div className="card-surface" style={{ padding: '3.5rem', textAlign: 'center', maxWidth: '640px', margin: '2rem auto' }}>
+        <div style={{ fontSize: '3rem', marginBottom: '1rem' }}>🔒</div>
+        <h2 style={{ fontSize: '1.5rem', color: 'var(--status-danger)', marginBottom: '0.75rem' }}>
+          403 — KYC Review Access Restricted
+        </h2>
+        <p style={{ color: 'var(--text-muted)', lineHeight: 1.6, marginBottom: '1.75rem' }}>
+          Access to sensitive identity records and KYC compliance review is strictly restricted to{' '}
+          <strong>Owner</strong>, <strong>Admin</strong>, and <strong>Management</strong> roles.
+        </p>
+        <Link to="/dashboard" className="btn btn-secondary btn-sm">
+          &larr; Return to Member Dashboard
+        </Link>
+      </div>
+    );
+  }
+
+  const backTarget = hasRole('owner')
+    ? { to: '/owner', label: 'Back to Owner Portal' }
+    : hasRole('admin')
+    ? { to: '/admin', label: 'Back to Admin Hub' }
+    : { to: '/management', label: 'Back to Management Overview' };
+
+  const detailApp: any = detail?.application;
+  const detailApplicant = detailApp?.applicant;
+  const detailAuditTrail: Array<any> = (detail as any)?.auditTrail || (detail as any)?.auditHistory || [];
+
+  const identityDocRef = detail?.documents?.identityDocumentRef || detailApp?.documents?.identityDocumentRef || null;
+  const passportDocRef = detail?.documents?.passportDocumentRef || detailApp?.documents?.passportDocumentRef || null;
+  const selfieDocRef = detail?.documents?.selfieDocumentRef || detailApp?.documents?.selfieDocumentRef || null;
+
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: '2rem' }}>
       {/* Header Banner */}
@@ -200,7 +264,7 @@ export const KycManagementPage: React.FC<{ embedded?: boolean }> = ({ embedded =
         }}
       >
         <div>
-          <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem', marginBottom: '0.5rem' }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem', marginBottom: '0.5rem', flexWrap: 'wrap' }}>
             <span
               style={{
                 backgroundColor: 'rgba(204, 255, 0, 0.15)',
@@ -213,7 +277,7 @@ export const KycManagementPage: React.FC<{ embedded?: boolean }> = ({ embedded =
                 letterSpacing: '0.05em',
               }}
             >
-              Secure KYC &amp; Pilot Review
+              Centralized Identity Compliance
             </span>
             <span
               style={{
@@ -225,41 +289,39 @@ export const KycManagementPage: React.FC<{ embedded?: boolean }> = ({ embedded =
                 fontWeight: 600,
               }}
             >
-              Permission: SENSITIVE_IDENTITY_REVIEW
+              RBAC: Owner / Admin / Management
             </span>
           </div>
-          <h2 style={{ fontSize: '1.6rem', fontWeight: 800, margin: 0 }}>Identity Verification Portal</h2>
-          <p style={{ color: 'var(--text-muted)', fontSize: '0.9rem', marginTop: '0.35rem', margin: 0 }}>
-            Restricted compliance console. Inspect applicant identity documents, passport records, and selfie proofs.
+          <h1 style={{ fontSize: '1.6rem', fontWeight: 800, margin: 0 }}>KYC Review</h1>
+          <p style={{ color: 'var(--text-muted)', fontSize: '0.9rem', marginTop: '0.35rem', marginBottom: 0 }}>
+            Inspect applicant identity documents, passport records, selfie proofs, and execute compliance verification decisions.
           </p>
         </div>
 
-        {!embedded && (
-          <Link
-            to="/management"
-            className="btn btn-sm"
-            style={{
-              backgroundColor: 'var(--bg-surface-hover)',
-              color: 'var(--text-primary)',
-              border: '1px solid var(--border-subtle)',
-            }}
-          >
-            &larr; Back to Management Overview
-          </Link>
-        )}
+        <Link
+          to={backTarget.to}
+          className="btn btn-sm"
+          style={{
+            backgroundColor: 'var(--bg-surface-hover)',
+            color: 'var(--text-primary)',
+            border: '1px solid var(--border-subtle)',
+          }}
+        >
+          &larr; {backTarget.label}
+        </Link>
       </div>
 
       {error ? (
         <div className="card-surface" style={{ padding: '2rem', textAlign: 'center' }}>
           <h2 style={{ color: 'var(--status-danger)', marginBottom: '1rem' }}>Restricted Compliance Area</h2>
           <p style={{ color: 'var(--text-muted)', marginBottom: '1.5rem' }}>{error}</p>
-          <p style={{ fontSize: '0.85rem', color: 'var(--text-muted)' }}>
-            Generic Staff members do not hold identity review permissions. Management or Owner roles required.
-          </p>
+          <button type="button" onClick={() => loadQueue(1)} className="btn btn-secondary btn-sm">
+            Retry Loading Queue
+          </button>
         </div>
       ) : (
         <>
-          {/* Filter Bar */}
+          {/* Filter & Search Bar */}
           <div
             style={{
               display: 'flex',
@@ -269,7 +331,7 @@ export const KycManagementPage: React.FC<{ embedded?: boolean }> = ({ embedded =
               gap: '1rem',
             }}
           >
-            <div style={{ display: 'flex', gap: '0.75rem', alignItems: 'center' }}>
+            <div style={{ display: 'flex', gap: '0.75rem', alignItems: 'center', flexWrap: 'wrap' }}>
               <select
                 className="input"
                 value={categoryFilter}
@@ -293,8 +355,40 @@ export const KycManagementPage: React.FC<{ embedded?: boolean }> = ({ embedded =
                 <option value="info_requested">Info Requested</option>
                 <option value="approved">Approved &amp; Verified</option>
                 <option value="rejected">Rejected</option>
-                <option value="">All Records</option>
+                <option value="all">All Records</option>
               </select>
+
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  setAppliedSearch(searchInput.trim());
+                }}
+                style={{ display: 'flex', gap: '0.4rem', alignItems: 'center' }}
+              >
+                <input
+                  type="text"
+                  className="input"
+                  value={searchInput}
+                  onChange={(e) => setSearchInput(e.target.value)}
+                  placeholder="Search username, Discord ID, or #ID..."
+                  style={{ width: '240px', padding: '0.45rem 0.75rem', fontSize: '0.85rem' }}
+                />
+                <button type="submit" className="btn btn-secondary btn-sm">
+                  Search
+                </button>
+                {appliedSearch && (
+                  <button
+                    type="button"
+                    className="btn btn-secondary btn-sm"
+                    onClick={() => {
+                      setSearchInput('');
+                      setAppliedSearch('');
+                    }}
+                  >
+                    Clear
+                  </button>
+                )}
+              </form>
             </div>
 
             <button
@@ -315,7 +409,7 @@ export const KycManagementPage: React.FC<{ embedded?: boolean }> = ({ embedded =
             ) : applications.length === 0 ? (
               <div className="empty-state-box">
                 <div className="empty-state-icon">🪪</div>
-                <p style={{ color: 'var(--text-muted)', margin: 0 }}>No KYC verification applications pending review under current filters.</p>
+                <p style={{ color: 'var(--text-muted)', margin: 0 }}>No KYC verification applications found under current filters.</p>
               </div>
             ) : (
               <div className="table-scroll">
@@ -328,18 +422,29 @@ export const KycManagementPage: React.FC<{ embedded?: boolean }> = ({ embedded =
                       <th>Documents</th>
                       <th>App Status</th>
                       <th>Identity Status</th>
+                      <th>Submitted</th>
                       <th style={{ textAlign: 'right' }}>Review</th>
                     </tr>
                   </thead>
                   <tbody>
-                    {applications.map((app) => {
+                    {applications.map((app: any) => {
                       const isSelf = user?.discordId === app.userId;
+                      const applicantName =
+                        app.displayName ||
+                        app.applicant?.displayName ||
+                        app.username ||
+                        app.applicant?.username ||
+                        app.userId;
+                      const applicantUsername = app.username || app.applicant?.username;
+                      const submittedAt = app.submittedAt || app.createdAt;
                       return (
                         <tr key={app.id}>
                           <td style={{ fontWeight: 700, fontFamily: 'monospace' }}>#{app.id}</td>
                           <td>
-                            <div style={{ fontWeight: 600 }}>{app.displayName || app.username}</div>
-                            <div style={{ fontSize: '0.72rem', color: 'var(--text-muted)', fontFamily: 'monospace' }}>{app.userId}</div>
+                            <div style={{ fontWeight: 600 }}>{applicantName}</div>
+                            <div style={{ fontSize: '0.72rem', color: 'var(--text-muted)', fontFamily: 'monospace' }}>
+                              {applicantUsername ? `@${applicantUsername} • ` : ''}{app.userId}
+                            </div>
                           </td>
                           <td>
                             <span className="badge badge-purple">{app.category}</span>
@@ -382,6 +487,9 @@ export const KycManagementPage: React.FC<{ embedded?: boolean }> = ({ embedded =
                             >
                               {app.identityStatus}
                             </span>
+                          </td>
+                          <td style={{ fontSize: '0.8rem', color: 'var(--text-muted)' }}>
+                            {submittedAt ? new Date(submittedAt).toLocaleDateString() : '—'}
                           </td>
                           <td style={{ textAlign: 'right' }}>
                             {isSelf ? (
@@ -491,24 +599,56 @@ export const KycManagementPage: React.FC<{ embedded?: boolean }> = ({ embedded =
                 >
                   <div>
                     <span style={{ color: 'var(--text-muted)', display: 'block' }}>Applicant Name:</span>
-                    <strong>{detail.application.displayName || detail.application.username}</strong>
+                    <strong>
+                      {detailApp.displayName || detailApplicant?.displayName || detailApp.username || detailApplicant?.username || detailApp.userId}
+                    </strong>
                   </div>
                   <div>
                     <span style={{ color: 'var(--text-muted)', display: 'block' }}>Discord ID:</span>
-                    <code>{detail.application.userId}</code>
+                    <code>{detailApp.userId}</code>
                   </div>
                   <div>
                     <span style={{ color: 'var(--text-muted)', display: 'block' }}>Role Category:</span>
-                    <strong style={{ color: 'var(--accent-lime)' }}>{detail.application.category.toUpperCase()}</strong>
+                    <strong style={{ color: 'var(--accent-lime)' }}>{String(detailApp.category || '').toUpperCase()}</strong>
                   </div>
                   <div>
                     <span style={{ color: 'var(--text-muted)', display: 'block' }}>Verification Status:</span>
-                    <strong style={{ textTransform: 'capitalize' }}>{detail.application.identityStatus}</strong>
+                    <strong style={{ textTransform: 'capitalize' }}>{detailApp.identityStatus}</strong>
                   </div>
+                  {(detailApp.phoneNumber || detailApplicant?.phoneNumber) && (
+                    <div>
+                      <span style={{ color: 'var(--text-muted)', display: 'block' }}>Phone Number:</span>
+                      <strong>{detailApp.phoneNumber || detailApplicant?.phoneNumber}</strong>
+                    </div>
+                  )}
+                  {(detailApp.telegramUsername || detailApplicant?.telegramUsername) && (
+                    <div>
+                      <span style={{ color: 'var(--text-muted)', display: 'block' }}>Telegram:</span>
+                      <strong>{detailApp.telegramUsername || detailApplicant?.telegramUsername}</strong>
+                    </div>
+                  )}
+                  {(detailApp.whatsappNumber || detailApplicant?.whatsappNumber) && (
+                    <div>
+                      <span style={{ color: 'var(--text-muted)', display: 'block' }}>WhatsApp:</span>
+                      <strong>{detailApp.whatsappNumber || detailApplicant?.whatsappNumber}</strong>
+                    </div>
+                  )}
                   <div style={{ gridColumn: '1 / -1' }}>
                     <span style={{ color: 'var(--text-muted)', display: 'block' }}>Qualifications:</span>
-                    <div>{renderQualifications(detail.application.qualifications)}</div>
+                    <div>{renderQualifications(detailApp.qualifications)}</div>
                   </div>
+                  {detailApp.supplementalInfo && (
+                    <div style={{ gridColumn: '1 / -1' }}>
+                      <span style={{ color: 'var(--text-muted)', display: 'block' }}>Supplemental Info:</span>
+                      <div>{detailApp.supplementalInfo}</div>
+                    </div>
+                  )}
+                  {(detailApp.reviewNotes || detailApp.rejectionReason) && (
+                    <div style={{ gridColumn: '1 / -1' }}>
+                      <span style={{ color: 'var(--text-muted)', display: 'block' }}>Prior Reviewer Notes / Reason:</span>
+                      <div>{detailApp.rejectionReason || detailApp.reviewNotes}</div>
+                    </div>
+                  )}
                 </div>
 
                 {/* Assisted KYC & Direct DM Toolbar */}
@@ -581,14 +721,14 @@ export const KycManagementPage: React.FC<{ embedded?: boolean }> = ({ embedded =
                     >
                       <div style={{ fontSize: '0.8rem', color: 'var(--text-muted)' }}>Identity Document</div>
                       <div style={{ margin: '0.5rem 0', fontWeight: 600 }}>
-                        {(detail.documents?.identityDocumentRef || (detail.application as any)?.documents?.identityDocumentRef) ? 'Present' : 'Missing'}
+                        {identityDocRef ? 'Present' : 'Missing'}
                       </div>
-                      {(detail.documents?.identityDocumentRef || (detail.application as any)?.documents?.identityDocumentRef) ? (
+                      {identityDocRef ? (
                         <button
                           type="button"
                           onClick={() => {
-                            const ref = detail.documents?.identityDocumentRef || (detail.application as any)?.documents?.identityDocumentRef;
-                            setActiveDocRef(ref);
+                            setDocLoadError(false);
+                            setActiveDocRef(identityDocRef);
                             setActiveDocType('identityDoc');
                           }}
                           className="btn btn-sm"
@@ -617,14 +757,14 @@ export const KycManagementPage: React.FC<{ embedded?: boolean }> = ({ embedded =
                     >
                       <div style={{ fontSize: '0.8rem', color: 'var(--text-muted)' }}>Passport / National ID</div>
                       <div style={{ margin: '0.5rem 0', fontWeight: 600 }}>
-                        {(detail.documents?.passportDocumentRef || (detail.application as any)?.documents?.passportDocumentRef) ? 'Present' : 'Missing'}
+                        {passportDocRef ? 'Present' : 'Missing'}
                       </div>
-                      {(detail.documents?.passportDocumentRef || (detail.application as any)?.documents?.passportDocumentRef) ? (
+                      {passportDocRef ? (
                         <button
                           type="button"
                           onClick={() => {
-                            const ref = detail.documents?.passportDocumentRef || (detail.application as any)?.documents?.passportDocumentRef;
-                            setActiveDocRef(ref);
+                            setDocLoadError(false);
+                            setActiveDocRef(passportDocRef);
                             setActiveDocType('passportDoc');
                           }}
                           className="btn btn-sm"
@@ -653,14 +793,14 @@ export const KycManagementPage: React.FC<{ embedded?: boolean }> = ({ embedded =
                     >
                       <div style={{ fontSize: '0.8rem', color: 'var(--text-muted)' }}>Selfie Verification Proof</div>
                       <div style={{ margin: '0.5rem 0', fontWeight: 600 }}>
-                        {(detail.documents?.selfieDocumentRef || (detail.application as any)?.documents?.selfieDocumentRef) ? 'Present' : 'Missing'}
+                        {selfieDocRef ? 'Present' : 'Missing'}
                       </div>
-                      {(detail.documents?.selfieDocumentRef || (detail.application as any)?.documents?.selfieDocumentRef) ? (
+                      {selfieDocRef ? (
                         <button
                           type="button"
                           onClick={() => {
-                            const ref = detail.documents?.selfieDocumentRef || (detail.application as any)?.documents?.selfieDocumentRef;
-                            setActiveDocRef(ref);
+                            setDocLoadError(false);
+                            setActiveDocRef(selfieDocRef);
                             setActiveDocType('selfieDoc');
                           }}
                           className="btn btn-sm"
@@ -702,6 +842,7 @@ export const KycManagementPage: React.FC<{ embedded?: boolean }> = ({ embedded =
                         onClick={() => {
                           setActiveDocRef(null);
                           setActiveDocType(null);
+                          setDocLoadError(false);
                         }}
                         style={{ background: 'none', border: 'none', color: 'var(--text-muted)', cursor: 'pointer' }}
                       >
@@ -709,16 +850,26 @@ export const KycManagementPage: React.FC<{ embedded?: boolean }> = ({ embedded =
                       </button>
                     </div>
                     <div style={{ textAlign: 'center', padding: '1rem', backgroundColor: '#000000', borderRadius: 'var(--radius-xs)' }}>
-                      <img
-                        src={`/api/management/kyc/applications/${detail.application.id}/documents/${activeDocType}`}
-                        alt="KYC Evidence"
-                        style={{ maxWidth: '100%', maxHeight: '350px', objectFit: 'contain' }}
-                        onError={(e) => {
-                          (e.target as HTMLElement).style.display = 'none';
-                        }}
-                      />
+                      {activeDocRef.toLowerCase().endsWith('.pdf') ? (
+                        <iframe
+                          src={`/api/management/kyc/applications/${detailApp.id}/documents/${activeDocType}`}
+                          title="KYC PDF Document Preview"
+                          style={{ width: '100%', height: '380px', border: 'none', borderRadius: '4px' }}
+                        />
+                      ) : docLoadError ? (
+                        <p style={{ color: 'var(--status-danger)', fontSize: '0.85rem', margin: '1rem 0' }}>
+                          Unable to render document preview. Verify the document file exists in secure storage.
+                        </p>
+                      ) : (
+                        <img
+                          src={`/api/management/kyc/applications/${detailApp.id}/documents/${activeDocType}`}
+                          alt="KYC Evidence"
+                          style={{ maxWidth: '100%', maxHeight: '350px', objectFit: 'contain' }}
+                          onError={() => setDocLoadError(true)}
+                        />
+                      )}
                       <p style={{ fontSize: '0.75rem', color: 'var(--text-muted)', marginTop: '0.5rem' }}>
-                        Encrypted token stream delivered via authenticated session.
+                        Authenticated document stream delivered with strict no-store and path containment enforcement.
                       </p>
                     </div>
                   </div>
@@ -834,21 +985,62 @@ export const KycManagementPage: React.FC<{ embedded?: boolean }> = ({ embedded =
                     </button>
                   </div>
                 </form>
+
+                {/* Audit Trail History */}
+                {detailAuditTrail.length > 0 && (
+                  <div
+                    style={{
+                      borderTop: '1px solid var(--border-subtle)',
+                      paddingTop: '1rem',
+                    }}
+                  >
+                    <h4 style={{ fontSize: '0.9rem', fontWeight: 700, marginBottom: '0.5rem' }}>
+                      Audit History ({detailAuditTrail.length})
+                    </h4>
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: '0.4rem', maxHeight: '160px', overflowY: 'auto' }}>
+                      {detailAuditTrail.map((entry: any) => (
+                        <div
+                          key={entry.id}
+                          style={{
+                            fontSize: '0.78rem',
+                            color: 'var(--text-muted)',
+                            backgroundColor: 'var(--bg-main)',
+                            padding: '0.5rem 0.75rem',
+                            borderRadius: 'var(--radius-xs)',
+                            border: '1px solid var(--border-subtle)',
+                            display: 'flex',
+                            justifyContent: 'space-between',
+                            gap: '0.75rem',
+                          }}
+                        >
+                          <div>
+                            <strong style={{ color: 'var(--text-primary)' }}>{entry.action}</strong>
+                            {entry.reason ? ` — ${entry.reason}` : ''}
+                            {entry.actorId ? ` (by ${entry.actorId})` : ''}
+                          </div>
+                          <span style={{ whiteSpace: 'nowrap' }}>
+                            {entry.createdAt ? new Date(entry.createdAt).toLocaleString() : ''}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
               </div>
             )}
           </div>
         </div>
       )}
 
-      {/* Staff Assisted KYC Modal */}
+      {/* Assisted KYC Modal */}
       {showAssistModal && detail && (
         <AssistedKycModal
-          userId={detail.application.userId}
-          userDisplayName={detail.application.displayName || detail.application.username}
+          userId={detailApp.userId}
+          userDisplayName={detailApp.displayName || detailApplicant?.displayName || detailApp.username || detailApplicant?.username}
           isOpen={showAssistModal}
           onClose={() => setShowAssistModal(false)}
           onSuccess={() => {
-            loadDetail(detail.application.id);
+            loadDetail(detailApp.id);
             loadQueue(pagination.page);
           }}
         />
@@ -856,4 +1048,4 @@ export const KycManagementPage: React.FC<{ embedded?: boolean }> = ({ embedded =
     </div>
   );
 };
-export default KycManagementPage;
+export default KycReviewPage;

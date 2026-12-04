@@ -34,7 +34,6 @@ import {
   GamesWorkspace,
   ChannelsWorkspace,
 } from '../components/admin/NativeAdminModules';
-import { KycManagementPage } from './KycManagementPage';
 import { DepositQueueWorkspace } from '../components/admin/DepositQueueWorkspace';
 import { RulesManagementWorkspace } from '../components/admin/RulesManagementWorkspace';
 import { FinancialManagementWorkspace } from '../components/admin/FinancialManagementWorkspace';
@@ -49,7 +48,6 @@ export type OwnerTab =
   | 'deposits'
   | 'withdrawals'
   | 'applications'
-  | 'kyc'
   | 'games'
   | 'discord'
   | 'rules'
@@ -69,7 +67,6 @@ const VALID_OWNER_TABS: OwnerTab[] = [
   'deposits',
   'withdrawals',
   'applications',
-  'kyc',
   'games',
   'discord',
   'rules',
@@ -428,7 +425,6 @@ export const OwnerPage: React.FC<{ defaultTab?: OwnerTab }> = ({ defaultTab = 'o
           { key: 'deposits', label: 'Manual IRT Deposits', icon: '💳' },
           { key: 'withdrawals', label: 'Withdrawal Queue', icon: '💸' },
           { key: 'applications', label: 'Member Applications', icon: '📋' },
-          { key: 'kyc', label: 'KYC Management', icon: '🪪' },
           { key: 'games', label: 'Games & Services', icon: '🎮' },
           { key: 'discord', label: 'Discord Channels', icon: '💬' },
           { key: 'rules', label: 'Rules & Policies', icon: '⚖️' },
@@ -681,12 +677,6 @@ export const OwnerPage: React.FC<{ defaultTab?: OwnerTab }> = ({ defaultTab = 'o
         <ApplicationsWorkspace embedded={true} />
       )}
 
-      {/* ───────────────────────────────────────────────────────────────────────────── */}
-      {/* TAB: KYC IDENTITY DOCUMENTS MANAGEMENT                                        */}
-      {/* ───────────────────────────────────────────────────────────────────────────── */}
-      {activeTab === 'kyc' && (
-        <KycManagementPage />
-      )}
 
       {/* ───────────────────────────────────────────────────────────────────────────── */}
       {/* TAB: GAMES & SERVICES REGISTRY                                                */}

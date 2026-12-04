@@ -265,6 +265,8 @@ interface Application {
   actions?: string[];
 }
 export function ApplicationsWorkspace({ embedded = false }: { embedded?: boolean } = {}) {
+  const { hasRole } = useAuth();
+  const canReviewKyc = hasRole('owner', 'admin', 'manager');
   const [filters, setFilters] = useState({
       search: '',
       category: '',
@@ -503,11 +505,13 @@ export function ApplicationsWorkspace({ embedded = false }: { embedded?: boolean
                       {JSON.stringify(a.qualifications || {}, null, 2)}
                     </pre>
                   </div>
-                  <div>
-                    <Link to="/management/kyc" className="btn btn-secondary btn-sm" style={{ display: 'inline-block', margin: '0.25rem 0' }}>
-                      Open protected KYC review
-                    </Link>
-                  </div>
+                  {canReviewKyc && (
+                    <div>
+                      <Link to="/KYCreview" className="btn btn-secondary btn-sm" style={{ display: 'inline-block', margin: '0.25rem 0' }}>
+                        Open KYC Review
+                      </Link>
+                    </div>
+                  )}
                   <p style={{ fontSize: '0.8rem', color: 'var(--text-muted)', margin: 0 }}>
                     Pilot and Exchanger approvals still require identity verification. This screen cannot
                     verify identity.

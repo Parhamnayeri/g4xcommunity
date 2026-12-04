@@ -174,11 +174,12 @@ export const ROLE_PERMISSIONS: Record<SystemRoleKey, Permission[]> = {
   ],
 
   manager: [
-    // ۳. مدیریت (Management/manager): مدیریت عملیاتی سفارشات، کاربران و درخواست‌ها؛ مشاهده صرف صف برداشت (Read-Only)
-    // فاقد: SENSITIVE_IDENTITY_REVIEW, WITHDRAWAL_REVIEW, MANUAL_DEPOSIT_REVIEW, USER_ROLE_ASSIGN, FINANCE_ADJUST, SYSTEM_CONFIG_MANAGE
+    // ۳. مدیریت (Management/manager): مدیریت عملیاتی سفارشات، کاربران، درخواست‌ها و بررسی اسناد هویتی و KYC؛ مشاهده صرف صف برداشت (Read-Only)
+    // فاقد: WITHDRAWAL_REVIEW, MANUAL_DEPOSIT_REVIEW, USER_ROLE_ASSIGN, FINANCE_ADJUST, SYSTEM_CONFIG_MANAGE
     Permission.SERVICE_CONFIG_MANAGE,
     Permission.CHANNEL_ROUTING_MANAGE,
     Permission.AUDIT_LOG_VIEW,
+    Permission.SENSITIVE_IDENTITY_REVIEW,
     Permission.USER_VIEW_PERMITTED,
     Permission.USER_BAN,
     Permission.BOOSTER_APPLICATION_REVIEW,

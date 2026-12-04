@@ -15,7 +15,12 @@
 
 import { Router, Request, Response, NextFunction } from 'express';
 import prisma from '../database/db';
-import { requireAuth, requireCsrf, AuthenticatedRequest } from './middleware/auth';
+import {
+  requireAuth,
+  requireCsrf,
+  requireKycReviewerAccess,
+  AuthenticatedRequest,
+} from './middleware/auth';
 import { authorize } from '../services/authorizationService';
 import { Permission, SystemRoleKey, ROLE_PERMISSIONS } from '../services/permissionTypes';
 import { adminReviewFunding } from '../services/financeV2/walletPageService';
@@ -920,7 +925,7 @@ adminPortalRouter.get(
 adminPortalRouter.get(
   ['/admin/kyc/users/:discordId', '/api/admin/kyc/users/:discordId'],
   requireAuth,
-  requireAdminPortalAccess,
+  requireKycReviewerAccess,
   async (req: Request, res: Response): Promise<void> => {
     try {
       const { discordId } = req.params;
@@ -942,7 +947,7 @@ adminPortalRouter.get(
 adminPortalRouter.post(
   ['/admin/kyc/users/:discordId/assist', '/api/admin/kyc/users/:discordId/assist'],
   requireAuth,
-  requireAdminPortalAccess,
+  requireKycReviewerAccess,
   requireCsrf,
   async (req: Request, res: Response): Promise<void> => {
     try {
@@ -999,7 +1004,7 @@ adminPortalRouter.post(
 adminPortalRouter.post(
   ['/admin/users/:discordId/send-kyc-dm', '/api/admin/users/:discordId/send-kyc-dm'],
   requireAuth,
-  requireAdminPortalAccess,
+  requireKycReviewerAccess,
   requireCsrf,
   async (req: Request, res: Response): Promise<void> => {
     try {
@@ -1053,6 +1058,12 @@ adminPortalRouter.get(
         return;
       }
 
+      const authReq = req as AuthenticatedRequest;
+      const kycAuth = authReq.user?.discordId
+        ? await authorize(authReq.user.discordId, Permission.SENSITIVE_IDENTITY_REVIEW)
+        : { allowed: false };
+      const canReviewKyc = kycAuth.allowed;
+
       // 2. Parallel Aggregate Data Fetching
       const [
         gameApprovals,
@@ -1092,17 +1103,19 @@ adminPortalRouter.get(
           orderBy: [{ isMain: 'desc' }, { mythicScore: 'desc' }],
         }),
 
-        // KYC Status & Documents (via existing helper)
-        getUserKycStatus(discordId).catch(() => null),
+        // KYC Status & Documents (restricted to SENSITIVE_IDENTITY_REVIEW)
+        canReviewKyc ? getUserKycStatus(discordId).catch(() => null) : Promise.resolve(null),
 
-        // Pilot Verifications
-        prisma.pilotVerification.findMany({
-          where: { userId: discordId },
-          include: {
-            game: { select: { slug: true, displayName: true } },
-          },
-          orderBy: { submittedAt: 'desc' },
-        }),
+        // Pilot Verifications (restricted to SENSITIVE_IDENTITY_REVIEW)
+        canReviewKyc
+          ? prisma.pilotVerification.findMany({
+              where: { userId: discordId },
+              include: {
+                game: { select: { slug: true, displayName: true } },
+              },
+              orderBy: { submittedAt: 'desc' },
+            })
+          : Promise.resolve([]),
 
         // Wallet V2
         prisma.walletV2.findUnique({
@@ -1541,36 +1554,55 @@ adminPortalRouter.get(
         lastSyncedAt: c.lastSyncedAt ? c.lastSyncedAt.toISOString() : null,
       }));
 
-      const formattedKyc = {
-        status: kycStatus?.status || 'none',
-        isVerified: kycStatus?.isVerified || false,
-        verifiedAt: kycStatus?.verifiedAt ? new Date(kycStatus.verifiedAt).toISOString() : null,
-        legalName: kycStatus?.profileData?.legalName || null,
-        country: kycStatus?.profileData?.country || null,
-        idNumber: kycStatus?.profileData?.idNumber ? '••••' + kycStatus.profileData.idNumber.slice(-4) : null,
-        contactInfo: kycStatus?.profileData?.phoneNumber || user.phoneNumber || null,
-        vpnConfirmed: Boolean(kycStatus?.profileData?.vpnConfirmed),
-        adminNotes: kycStatus?.profileData?.adminNotes || null,
-        documents: {
-          identity: Boolean(kycStatus?.documents?.identity),
-          passport: Boolean(kycStatus?.documents?.passport),
-          selfie: Boolean(kycStatus?.documents?.selfie),
-          totalUploaded: [kycStatus?.documents?.identity, kycStatus?.documents?.passport, kycStatus?.documents?.selfie].filter(Boolean).length,
-        },
-        pilotVerifications: pilotVerifications.map((pv) => ({
-          id: String(pv.id),
-          gameSlug: pv.gameSlug,
-          gameName: pv.game.displayName,
-          status: pv.status,
-          submittedAt: pv.submittedAt.toISOString(),
-          reviewedAt: pv.reviewedAt ? pv.reviewedAt.toISOString() : null,
-          reviewedBy: pv.reviewedBy,
-          reviewNote: pv.reviewNote,
-          hasIdentityDoc: Boolean(pv.identityDocumentRef),
-          hasPassportDoc: Boolean(pv.passportDocumentRef),
-          hasSelfieDoc: Boolean(pv.selfieDocumentRef),
-        })),
-      };
+      const formattedKyc = canReviewKyc
+        ? {
+            status: kycStatus?.status || 'none',
+            isVerified: kycStatus?.isVerified || false,
+            verifiedAt: kycStatus?.verifiedAt ? new Date(kycStatus.verifiedAt).toISOString() : null,
+            legalName: kycStatus?.profileData?.legalName || null,
+            country: kycStatus?.profileData?.country || null,
+            idNumber: kycStatus?.profileData?.idNumber ? '••••' + kycStatus.profileData.idNumber.slice(-4) : null,
+            contactInfo: kycStatus?.profileData?.phoneNumber || user.phoneNumber || null,
+            vpnConfirmed: Boolean(kycStatus?.profileData?.vpnConfirmed),
+            adminNotes: kycStatus?.profileData?.adminNotes || null,
+            documents: {
+              identity: Boolean(kycStatus?.documents?.identity),
+              passport: Boolean(kycStatus?.documents?.passport),
+              selfie: Boolean(kycStatus?.documents?.selfie),
+              totalUploaded: [kycStatus?.documents?.identity, kycStatus?.documents?.passport, kycStatus?.documents?.selfie].filter(Boolean).length,
+            },
+            pilotVerifications: pilotVerifications.map((pv) => ({
+              id: String(pv.id),
+              gameSlug: pv.gameSlug,
+              gameName: pv.game.displayName,
+              status: pv.status,
+              submittedAt: pv.submittedAt.toISOString(),
+              reviewedAt: pv.reviewedAt ? pv.reviewedAt.toISOString() : null,
+              reviewedBy: pv.reviewedBy,
+              reviewNote: pv.reviewNote,
+              hasIdentityDoc: Boolean(pv.identityDocumentRef),
+              hasPassportDoc: Boolean(pv.passportDocumentRef),
+              hasSelfieDoc: Boolean(pv.selfieDocumentRef),
+            })),
+          }
+        : {
+            status: 'restricted',
+            isVerified: false,
+            verifiedAt: null,
+            legalName: null,
+            country: null,
+            idNumber: null,
+            contactInfo: null,
+            vpnConfirmed: false,
+            adminNotes: null,
+            documents: {
+              identity: false,
+              passport: false,
+              selfie: false,
+              totalUploaded: 0,
+            },
+            pilotVerifications: [],
+          };
 
       const ordersPayload = {
         assignedOrders,

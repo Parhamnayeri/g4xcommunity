@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { AdminUserDetailsResponse } from '../../types/adminPortal';
 import { fetchAdminUserDetails, sendUserKycDm } from '../../services/adminPortal';
+import { useAuth } from '../../hooks/useAuth';
 import { LoadingState } from '../ui/LoadingState';
 
 interface Props {
@@ -16,6 +17,8 @@ export const UserDetailsModal: React.FC<Props> = ({
   onClose,
   onAssistKyc,
 }) => {
+  const { hasRole } = useAuth();
+  const canReviewKyc = hasRole('owner', 'admin', 'manager');
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [data, setData] = useState<AdminUserDetailsResponse['user'] | null>(null);
@@ -316,33 +319,37 @@ export const UserDetailsModal: React.FC<Props> = ({
 
           {/* Quick Actions & Close */}
           <div style={{ display: 'flex', alignItems: 'center', gap: '0.65rem' }}>
-            <button
-              type="button"
-              className="btn btn-secondary btn-sm"
-              disabled={sendingDm}
-              onClick={handleSendDm}
-              style={{ fontSize: '0.8rem', padding: '0.4rem 0.8rem' }}
-              title="Send automated Discord DM with one-time KYC verification link"
-            >
-              {sendingDm ? 'Sending DM...' : '🪪 Send KYC DM'}
-            </button>
+            {canReviewKyc && (
+              <>
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-sm"
+                  disabled={sendingDm}
+                  onClick={handleSendDm}
+                  style={{ fontSize: '0.8rem', padding: '0.4rem 0.8rem' }}
+                  title="Send automated Discord DM with one-time KYC verification link"
+                >
+                  {sendingDm ? 'Sending DM...' : '🪪 Send KYC DM'}
+                </button>
 
-            {onAssistKyc && profile && (
-              <button
-                type="button"
-                className="btn btn-purple btn-sm"
-                onClick={() => {
-                  onAssistKyc({
-                    discordId,
-                    displayName: profile.displayName,
-                    username: profile.username,
-                  });
-                }}
-                style={{ fontSize: '0.8rem', padding: '0.4rem 0.8rem' }}
-                title="Open Staff Assisted KYC inspector & approval panel"
-              >
-                ✏️ Assist KYC
-              </button>
+                {onAssistKyc && profile && (
+                  <button
+                    type="button"
+                    className="btn btn-purple btn-sm"
+                    onClick={() => {
+                      onAssistKyc({
+                        discordId,
+                        displayName: profile.displayName,
+                        username: profile.username,
+                      });
+                    }}
+                    style={{ fontSize: '0.8rem', padding: '0.4rem 0.8rem' }}
+                    title="Open Assisted KYC inspector & approval panel"
+                  >
+                    ✏️ Assist KYC
+                  </button>
+                )}
+              </>
             )}
 
             <button
@@ -728,165 +735,169 @@ export const UserDetailsModal: React.FC<Props> = ({
                       </div>
                     </div>
 
-                    {/* KYC Verification Status Card */}
-                    <div className="card-surface" style={{ padding: '1.25rem', borderRadius: '10px' }}>
-                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1rem' }}>
-                        <h4 style={{ margin: 0, fontSize: '0.95rem', color: '#f3f4f6', fontWeight: 600 }}>
-                          Pilot KYC & Identity Status
-                        </h4>
-                        <span
-                          className={`badge ${
-                            kyc?.isVerified || kyc?.status === 'verified'
-                              ? 'badge-green'
-                              : kyc?.status === 'pending'
-                              ? 'badge-yellow'
-                              : 'badge-secondary'
-                          }`}
-                        >
-                          {kyc?.status?.toUpperCase() || 'NONE'}
-                        </span>
-                      </div>
-
-                      <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0.85rem', fontSize: '0.82rem' }}>
-                        <div>
-                          <div style={{ color: '#9ca3af', fontSize: '0.75rem' }}>Legal Name</div>
-                          <div style={{ color: '#f3f4f6', fontWeight: 500, marginTop: '2px' }}>
-                            {kyc?.legalName || 'Not provided'}
+                    {canReviewKyc && kyc?.status !== 'restricted' ? (
+                      <>
+                        {/* KYC Verification Status Card */}
+                        <div className="card-surface" style={{ padding: '1.25rem', borderRadius: '10px' }}>
+                          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1rem' }}>
+                            <h4 style={{ margin: 0, fontSize: '0.95rem', color: '#f3f4f6', fontWeight: 600 }}>
+                              Pilot KYC & Identity Status
+                            </h4>
+                            <span
+                              className={`badge ${
+                                kyc?.isVerified || kyc?.status === 'verified'
+                                  ? 'badge-green'
+                                  : kyc?.status === 'pending'
+                                  ? 'badge-yellow'
+                                  : 'badge-secondary'
+                              }`}
+                            >
+                              {kyc?.status?.toUpperCase() || 'NONE'}
+                            </span>
                           </div>
-                        </div>
 
-                        <div>
-                          <div style={{ color: '#9ca3af', fontSize: '0.75rem' }}>Country</div>
-                          <div style={{ color: '#f3f4f6', fontWeight: 500, marginTop: '2px' }}>
-                            {kyc?.country ? `${kyc.country.toUpperCase()}` : '—'}
+                          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0.85rem', fontSize: '0.82rem' }}>
+                            <div>
+                              <div style={{ color: '#9ca3af', fontSize: '0.75rem' }}>Legal Name</div>
+                              <div style={{ color: '#f3f4f6', fontWeight: 500, marginTop: '2px' }}>
+                                {kyc?.legalName || 'Not provided'}
+                              </div>
+                            </div>
+
+                            <div>
+                              <div style={{ color: '#9ca3af', fontSize: '0.75rem' }}>Country</div>
+                              <div style={{ color: '#f3f4f6', fontWeight: 500, marginTop: '2px' }}>
+                                {kyc?.country ? `${kyc.country.toUpperCase()}` : '—'}
+                              </div>
+                            </div>
+
+                            <div>
+                              <div style={{ color: '#9ca3af', fontSize: '0.75rem' }}>National ID / Passport</div>
+                              <div style={{ color: '#f3f4f6', fontWeight: 500, marginTop: '2px' }}>
+                                {kyc?.idNumber || '—'}
+                              </div>
+                            </div>
+
+                            <div>
+                              <div style={{ color: '#9ca3af', fontSize: '0.75rem' }}>Contact Phone</div>
+                              <div style={{ color: '#f3f4f6', fontWeight: 500, marginTop: '2px' }}>
+                                {kyc?.contactInfo || '—'}
+                              </div>
+                            </div>
+
+                            <div>
+                              <div style={{ color: '#9ca3af', fontSize: '0.75rem' }}>VPN / Remote Access</div>
+                              <div style={{ color: kyc?.vpnConfirmed ? '#4ade80' : '#f87171', fontWeight: 500, marginTop: '2px' }}>
+                                {kyc?.vpnConfirmed ? '✓ Confirmed Allowed' : '✗ Restricted / Unconfirmed'}
+                              </div>
+                            </div>
+
+                            <div>
+                              <div style={{ color: '#9ca3af', fontSize: '0.75rem' }}>Verified At</div>
+                              <div style={{ color: '#f3f4f6', fontWeight: 500, marginTop: '2px' }}>
+                                {kyc?.verifiedAt ? new Date(kyc.verifiedAt).toLocaleDateString() : 'Unverified'}
+                              </div>
+                            </div>
                           </div>
-                        </div>
 
-                        <div>
-                          <div style={{ color: '#9ca3af', fontSize: '0.75rem' }}>National ID / Passport</div>
-                          <div style={{ color: '#f3f4f6', fontWeight: 500, marginTop: '2px' }}>
-                            {kyc?.idNumber || '—'}
+                          {/* Documents Strip */}
+                          <div
+                            style={{
+                              marginTop: '1rem',
+                              paddingTop: '0.85rem',
+                              borderTop: '1px solid rgba(255, 255, 255, 0.06)',
+                              display: 'flex',
+                              alignItems: 'center',
+                              gap: '0.6rem',
+                              flexWrap: 'wrap',
+                            }}
+                          >
+                            <span style={{ fontSize: '0.75rem', color: '#9ca3af' }}>Uploaded Docs:</span>
+                            <span className={`badge ${kyc?.documents?.identity ? 'badge-green' : 'badge-secondary'}`} style={{ fontSize: '0.7rem' }}>
+                              {kyc?.documents?.identity ? '✓ National ID' : '✗ National ID'}
+                            </span>
+                            <span className={`badge ${kyc?.documents?.passport ? 'badge-green' : 'badge-secondary'}`} style={{ fontSize: '0.7rem' }}>
+                              {kyc?.documents?.passport ? '✓ Passport' : '✗ Passport'}
+                            </span>
+                            <span className={`badge ${kyc?.documents?.selfie ? 'badge-green' : 'badge-secondary'}`} style={{ fontSize: '0.7rem' }}>
+                              {kyc?.documents?.selfie ? '✓ Selfie' : '✗ Selfie'}
+                            </span>
                           </div>
-                        </div>
 
-                        <div>
-                          <div style={{ color: '#9ca3af', fontSize: '0.75rem' }}>Contact Phone</div>
-                          <div style={{ color: '#f3f4f6', fontWeight: 500, marginTop: '2px' }}>
-                            {kyc?.contactInfo || '—'}
-                          </div>
-                        </div>
-
-                        <div>
-                          <div style={{ color: '#9ca3af', fontSize: '0.75rem' }}>VPN / Remote Access</div>
-                          <div style={{ color: kyc?.vpnConfirmed ? '#4ade80' : '#f87171', fontWeight: 500, marginTop: '2px' }}>
-                            {kyc?.vpnConfirmed ? '✓ Confirmed Allowed' : '✗ Restricted / Unconfirmed'}
-                          </div>
-                        </div>
-
-                        <div>
-                          <div style={{ color: '#9ca3af', fontSize: '0.75rem' }}>Verified At</div>
-                          <div style={{ color: '#f3f4f6', fontWeight: 500, marginTop: '2px' }}>
-                            {kyc?.verifiedAt ? new Date(kyc.verifiedAt).toLocaleDateString() : 'Unverified'}
-                          </div>
-                        </div>
-                      </div>
-
-                      {/* Documents Strip */}
-                      <div
-                        style={{
-                          marginTop: '1rem',
-                          paddingTop: '0.85rem',
-                          borderTop: '1px solid rgba(255, 255, 255, 0.06)',
-                          display: 'flex',
-                          alignItems: 'center',
-                          gap: '0.6rem',
-                          flexWrap: 'wrap',
-                        }}
-                      >
-                        <span style={{ fontSize: '0.75rem', color: '#9ca3af' }}>Uploaded Docs:</span>
-                        <span className={`badge ${kyc?.documents?.identity ? 'badge-green' : 'badge-secondary'}`} style={{ fontSize: '0.7rem' }}>
-                          {kyc?.documents?.identity ? '✓ National ID' : '✗ National ID'}
-                        </span>
-                        <span className={`badge ${kyc?.documents?.passport ? 'badge-green' : 'badge-secondary'}`} style={{ fontSize: '0.7rem' }}>
-                          {kyc?.documents?.passport ? '✓ Passport' : '✗ Passport'}
-                        </span>
-                        <span className={`badge ${kyc?.documents?.selfie ? 'badge-green' : 'badge-secondary'}`} style={{ fontSize: '0.7rem' }}>
-                          {kyc?.documents?.selfie ? '✓ Selfie' : '✗ Selfie'}
-                        </span>
-                      </div>
-
-                      {kyc?.adminNotes && (
-                        <div
-                          style={{
-                            marginTop: '0.85rem',
-                            padding: '0.65rem 0.85rem',
-                            borderRadius: '6px',
-                            backgroundColor: 'rgba(255, 255, 255, 0.03)',
-                            border: '1px solid rgba(255, 255, 255, 0.06)',
-                            fontSize: '0.78rem',
-                            color: '#cbd5e1',
-                          }}
-                        >
-                          <span style={{ color: '#facc15', fontWeight: 600 }}>Staff Notes: </span>
-                          {kyc.adminNotes}
-                        </div>
-                      )}
-                    </div>
-
-                    {/* Pilot Verifications by Game */}
-                    <div className="card-surface" style={{ padding: '1.25rem', borderRadius: '10px' }}>
-                      <h4 style={{ margin: '0 0 0.85rem 0', fontSize: '0.95rem', color: '#f3f4f6', fontWeight: 600 }}>
-                        Per-Game Pilot Verifications ({kyc?.pilotVerifications?.length || 0})
-                      </h4>
-
-                      {kyc?.pilotVerifications && kyc.pilotVerifications.length > 0 ? (
-                        <div style={{ display: 'flex', flexDirection: 'column', gap: '0.6rem' }}>
-                          {kyc.pilotVerifications.map((pv) => (
+                          {kyc?.adminNotes && (
                             <div
-                              key={pv.id}
                               style={{
-                                padding: '0.75rem',
+                                marginTop: '0.85rem',
+                                padding: '0.65rem 0.85rem',
                                 borderRadius: '6px',
-                                backgroundColor: 'rgba(255, 255, 255, 0.02)',
+                                backgroundColor: 'rgba(255, 255, 255, 0.03)',
                                 border: '1px solid rgba(255, 255, 255, 0.06)',
-                                display: 'flex',
-                                justifyContent: 'space-between',
-                                alignItems: 'center',
-                                flexWrap: 'wrap',
-                                gap: '0.5rem',
+                                fontSize: '0.78rem',
+                                color: '#cbd5e1',
                               }}
                             >
-                              <div>
-                                <div style={{ fontWeight: 600, color: '#f3f4f6', fontSize: '0.82rem' }}>
-                                  {pv.gameName} ({pv.gameSlug})
-                                </div>
-                                <div style={{ fontSize: '0.72rem', color: '#9ca3af', marginTop: '2px' }}>
-                                  Submitted: {new Date(pv.submittedAt).toLocaleDateString()}
-                                  {pv.reviewedBy ? ` • Reviewer: ${pv.reviewedBy}` : ''}
-                                </div>
-                                {pv.reviewNote && (
-                                  <div style={{ fontSize: '0.72rem', color: '#fbbf24', marginTop: '3px' }}>
-                                    Note: {pv.reviewNote}
-                                  </div>
-                                )}
-                              </div>
-                              <span
-                                className={`badge ${
-                                  pv.status === 'APPROVED' ? 'badge-green' : pv.status === 'REJECTED' ? 'badge-danger' : 'badge-yellow'
-                                }`}
-                                style={{ fontSize: '0.7rem' }}
-                              >
-                                {pv.status}
-                              </span>
+                              <span style={{ color: '#facc15', fontWeight: 600 }}>Reviewer Notes: </span>
+                              {kyc.adminNotes}
                             </div>
-                          ))}
+                          )}
                         </div>
-                      ) : (
-                        <div style={{ fontSize: '0.8rem', color: '#6b7280', fontStyle: 'italic' }}>
-                          No specific game pilot submissions recorded.
+
+                        {/* Pilot Verifications by Game */}
+                        <div className="card-surface" style={{ padding: '1.25rem', borderRadius: '10px' }}>
+                          <h4 style={{ margin: '0 0 0.85rem 0', fontSize: '0.95rem', color: '#f3f4f6', fontWeight: 600 }}>
+                            Per-Game Pilot Verifications ({kyc?.pilotVerifications?.length || 0})
+                          </h4>
+
+                          {kyc?.pilotVerifications && kyc.pilotVerifications.length > 0 ? (
+                            <div style={{ display: 'flex', flexDirection: 'column', gap: '0.6rem' }}>
+                              {kyc.pilotVerifications.map((pv) => (
+                                <div
+                                  key={pv.id}
+                                  style={{
+                                    padding: '0.75rem',
+                                    borderRadius: '6px',
+                                    backgroundColor: 'rgba(255, 255, 255, 0.02)',
+                                    border: '1px solid rgba(255, 255, 255, 0.06)',
+                                    display: 'flex',
+                                    justifyContent: 'space-between',
+                                    alignItems: 'center',
+                                    flexWrap: 'wrap',
+                                    gap: '0.5rem',
+                                  }}
+                                >
+                                  <div>
+                                    <div style={{ fontWeight: 600, color: '#f3f4f6', fontSize: '0.82rem' }}>
+                                      {pv.gameName} ({pv.gameSlug})
+                                    </div>
+                                    <div style={{ fontSize: '0.72rem', color: '#9ca3af', marginTop: '2px' }}>
+                                      Submitted: {new Date(pv.submittedAt).toLocaleDateString()}
+                                      {pv.reviewedBy ? ` • Reviewer: ${pv.reviewedBy}` : ''}
+                                    </div>
+                                    {pv.reviewNote && (
+                                      <div style={{ fontSize: '0.72rem', color: '#fbbf24', marginTop: '3px' }}>
+                                        Note: {pv.reviewNote}
+                                      </div>
+                                    )}
+                                  </div>
+                                  <span
+                                    className={`badge ${
+                                      pv.status === 'APPROVED' ? 'badge-green' : pv.status === 'REJECTED' ? 'badge-danger' : 'badge-yellow'
+                                    }`}
+                                    style={{ fontSize: '0.7rem' }}
+                                  >
+                                    {pv.status}
+                                  </span>
+                                </div>
+                              ))}
+                            </div>
+                          ) : (
+                            <div style={{ fontSize: '0.8rem', color: '#6b7280', fontStyle: 'italic' }}>
+                              No specific game pilot submissions recorded.
+                            </div>
+                          )}
                         </div>
-                      )}
-                    </div>
+                      </>
+                    ) : null}
                   </div>
 
                   {/* Right Column: Payout Preferences, Game Approvals & Characters */}

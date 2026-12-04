@@ -43,7 +43,7 @@ interface ManagementPageProps {
 }
 
 export const ManagementPage: React.FC<ManagementPageProps> = ({ defaultTab = 'overview' }) => {
-  const { user } = useAuth();
+  const { user, hasRole } = useAuth();
   const [searchParams, setSearchParams] = useSearchParams();
   const tabParam = searchParams.get('tab') as ManagementTab | null;
 
@@ -199,30 +199,32 @@ export const ManagementPage: React.FC<ManagementPageProps> = ({ defaultTab = 'ov
         </div>
 
         {/* KYC Portal Navigation Link */}
-        <Link
-          to="/management/kyc"
-          className="btn btn-cta btn-sm"
-          style={{
-            display: 'inline-flex',
-            alignItems: 'center',
-            gap: '0.5rem',
-            padding: '0.6rem 1.25rem',
-          }}
-        >
-          <span>🛡️ Open KYC Review Portal</span>
-          <span
+        {hasRole('owner', 'admin', 'manager') && (
+          <Link
+            to="/KYCreview"
+            className="btn btn-cta btn-sm"
             style={{
-              backgroundColor: 'var(--text-inverse)',
-              color: 'var(--accent-lime)',
-              borderRadius: '999px',
-              padding: '0.1rem 0.5rem',
-              fontSize: '0.75rem',
-              fontWeight: 800,
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: '0.5rem',
+              padding: '0.6rem 1.25rem',
             }}
           >
-            {overview?.kpis.pendingKycVerificationsCount ?? 0}
-          </span>
-        </Link>
+            <span>🛡️ Open KYC Review</span>
+            <span
+              style={{
+                backgroundColor: 'var(--text-inverse)',
+                color: 'var(--accent-lime)',
+                borderRadius: '999px',
+                padding: '0.1rem 0.5rem',
+                fontSize: '0.75rem',
+                fontWeight: 800,
+              }}
+            >
+              {overview?.kpis.pendingKycVerificationsCount ?? 0}
+            </span>
+          </Link>
+        )}
       </div>
 
       {/* Tabs */}

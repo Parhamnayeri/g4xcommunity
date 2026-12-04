@@ -201,32 +201,32 @@ export const DashboardLayout: React.FC = () => {
             </Link>
           )}
           {hasRole('manager', 'management', 'admin', 'owner') && (
-            <>
-              <Link
-                to="/management"
-                style={{
-                  padding: '0.4rem 0.8rem',
-                  fontSize: '0.85rem',
-                  fontWeight: 600,
-                  color: location.pathname === '/management' ? 'var(--accent-lime)' : 'var(--text-muted)',
-                  borderBottom: location.pathname === '/management' ? '2px solid var(--accent-lime)' : 'none',
-                }}
-              >
-                Management
-              </Link>
-              <Link
-                to="/management/kyc"
-                style={{
-                  padding: '0.4rem 0.8rem',
-                  fontSize: '0.85rem',
-                  fontWeight: 600,
-                  color: location.pathname === '/management/kyc' ? 'var(--accent-lime)' : 'var(--text-muted)',
-                  borderBottom: location.pathname === '/management/kyc' ? '2px solid var(--accent-lime)' : 'none',
-                }}
-              >
-                KYC Review
-              </Link>
-            </>
+            <Link
+              to="/management"
+              style={{
+                padding: '0.4rem 0.8rem',
+                fontSize: '0.85rem',
+                fontWeight: 600,
+                color: location.pathname === '/management' ? 'var(--accent-lime)' : 'var(--text-muted)',
+                borderBottom: location.pathname === '/management' ? '2px solid var(--accent-lime)' : 'none',
+              }}
+            >
+              Management
+            </Link>
+          )}
+          {hasRole('owner', 'admin', 'manager') && (
+            <Link
+              to="/KYCreview"
+              style={{
+                padding: '0.4rem 0.8rem',
+                fontSize: '0.85rem',
+                fontWeight: 600,
+                color: location.pathname === '/KYCreview' ? 'var(--accent-lime)' : 'var(--text-muted)',
+                borderBottom: location.pathname === '/KYCreview' ? '2px solid var(--accent-lime)' : 'none',
+              }}
+            >
+              KYC Review
+            </Link>
           )}
           {hasRole('admin', 'manager', 'management', 'owner') && (
             <Link

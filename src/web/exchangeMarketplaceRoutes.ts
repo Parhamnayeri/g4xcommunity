@@ -15,8 +15,14 @@
 
 import { Router, Request, Response, NextFunction } from 'express';
 import prisma from '../database/db';
-import { requireAuth, requireCsrf, AuthenticatedRequest } from './middleware/auth';
-import { requireOwnerOrStaff } from './exchangeConfigRoutes';
+import {
+  requireAuth,
+  requireCsrf,
+  requireKycReviewerAccess,
+  requireLivePermission,
+  AuthenticatedRequest,
+} from './middleware/auth';
+import { Permission } from '../services/permissionTypes';
 import {
   getExchangeEligibility,
   assertEligibleExchangeBuyer,
@@ -173,12 +179,12 @@ exchangeMarketplaceRouter.post(
 
 /**
  * GET /api/admin/exchange/kyc-requests
- * Admin/Staff: Lists KYC requests with filter and pagination
+ * Owner/Admin/Management: Lists KYC requests with filter and pagination (Staff denied)
  */
 exchangeMarketplaceRouter.get(
   '/api/admin/exchange/kyc-requests',
   requireAuth,
-  requireOwnerOrStaff,
+  requireKycReviewerAccess,
   async (req: Request, res: Response): Promise<void> => {
     try {
       const status = typeof req.query.status === 'string' ? req.query.status : undefined;
@@ -196,13 +202,13 @@ exchangeMarketplaceRouter.get(
 
 /**
  * PATCH /api/admin/exchange/kyc-requests/:id
- * Admin/Staff: Reviews an Exchanger KYC request (APPROVE, REJECT, REQUEST_INFO, SUSPEND, EXPIRE)
+ * Owner/Admin/Management: Reviews an Exchanger KYC request (APPROVE, REJECT, REQUEST_INFO, SUSPEND, EXPIRE)
  */
 exchangeMarketplaceRouter.patch(
   '/api/admin/exchange/kyc-requests/:id',
   requireAuth,
+  requireKycReviewerAccess,
   requireCsrf,
-  requireOwnerOrStaff,
   async (req: Request, res: Response): Promise<void> => {
     try {
       const admin = (req as AuthenticatedRequest).user;
@@ -243,13 +249,13 @@ exchangeMarketplaceRouter.patch(
 
 /**
  * PATCH /api/admin/exchange/users/:discordId/exchanger-role
- * Admin/Staff: Grants or revokes Exchanger role
+ * Owner/Admin/Management: Grants or revokes Exchanger role
  */
 exchangeMarketplaceRouter.patch(
   '/api/admin/exchange/users/:discordId/exchanger-role',
   requireAuth,
+  requireLivePermission([Permission.EXCHANGER_APPLICATION_REVIEW, Permission.SENSITIVE_IDENTITY_REVIEW]),
   requireCsrf,
-  requireOwnerOrStaff,
   async (req: Request, res: Response): Promise<void> => {
     try {
       const admin = (req as AuthenticatedRequest).user;

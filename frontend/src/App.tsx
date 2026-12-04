@@ -19,7 +19,7 @@ import { ApplicationsWorkspace, GamesWorkspace, ChannelsWorkspace } from './comp
 
 import { StaffPage } from './pages/StaffPage';
 import { ManagementPage } from './pages/ManagementPage';
-import { KycManagementPage } from './pages/KycManagementPage';
+import { KycReviewPage } from './pages/KycReviewPage';
 import { AdminPage } from './pages/AdminPage';
 import { OwnerPage } from './pages/OwnerPage';
 import { ProfilePage } from './pages/ProfilePage';
@@ -67,7 +67,7 @@ export const App: React.FC = () => {
             <Route path="/staff" element={<RouteErrorBoundary routeName="Staff Operations"><StaffPage /></RouteErrorBoundary>} />
             <Route path="/management" element={<RouteErrorBoundary routeName="Management Portal"><ManagementPage /></RouteErrorBoundary>} />
             <Route path="/management/orders" element={<RouteErrorBoundary routeName="Order Management"><ManagementPage defaultTab="orders" /></RouteErrorBoundary>} />
-            <Route path="/management/kyc" element={<RouteErrorBoundary routeName="KYC Management"><KycManagementPage /></RouteErrorBoundary>} />
+            <Route path="/KYCreview" element={<RouteErrorBoundary routeName="KYC Review"><KycReviewPage /></RouteErrorBoundary>} />
 
             {/* Admin Operations Portal — Website Phase 8 */}
             <Route path="/admin" element={<RouteErrorBoundary routeName="Admin Portal"><AdminPage /></RouteErrorBoundary>} />

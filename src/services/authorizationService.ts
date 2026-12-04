@@ -110,12 +110,17 @@ export async function authorize(
       };
     }
 
-    // ۵. بررسی اسناد هویتی حساس (فقط Admin و Owner؛ مدیریت و استاف سلب دسترسی هستند)
-    if (permission === Permission.SENSITIVE_IDENTITY_REVIEW && !userRoles.includes('admin') && !isOwner) {
+    // ۵. بررسی اسناد هویتی حساس (Owner، Admin و Management/manager؛ استاف و سایر نقش‌ها سلب دسترسی هستند)
+    if (
+      permission === Permission.SENSITIVE_IDENTITY_REVIEW &&
+      !userRoles.includes('admin') &&
+      !userRoles.includes('manager') &&
+      !isOwner
+    ) {
       await logAuthorizationAudit(client, actorId, permission, false, 'SENSITIVE_IDENTITY_ACCESS_DENIED', context);
       return {
         allowed: false,
-        reason: 'SENSITIVE_IDENTITY_ACCESS_DENIED: Identity documents can only be reviewed by Admin or Owner',
+        reason: 'SENSITIVE_IDENTITY_ACCESS_DENIED: Identity documents and KYC review can only be accessed by Owner, Admin, or Management',
         actorId,
         permission,
         context,

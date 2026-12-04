@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useCallback } from 'react';
+import { useAuth } from '../../hooks/useAuth';
 import { LoadingState } from '../ui/LoadingState';
 import {
   fetchAdminUsers,
@@ -46,6 +47,8 @@ export const UserManagementWorkspace: React.FC<Props> = ({
   title = 'Community User Registry & RBAC',
   subtitle = 'Search and inspect verified user profiles, assigned roles, and account security history.',
 }) => {
+  const { hasRole } = useAuth();
+  const canReviewKyc = hasRole('owner', 'admin', 'manager');
   const [users, setUsers] = useState<UserItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -302,23 +305,27 @@ export const UserManagementWorkspace: React.FC<Props> = ({
                       >
                         📜 History
                       </button>
-                      <button
-                        type="button"
-                        className="btn btn-secondary btn-xs"
-                        disabled={sendingDmId === u.discordId}
-                        onClick={() => handleSendKycDm(u)}
-                        title="Send Discord DM with direct KYC link"
-                      >
-                        {sendingDmId === u.discordId ? '...' : '🪪 KYC DM'}
-                      </button>
-                      <button
-                        type="button"
-                        className="btn btn-purple btn-xs"
-                        onClick={() => setAssistedUser(u)}
-                        title="Inspect, complete or verify KYC for user"
-                      >
-                        ✏️ Assist KYC
-                      </button>
+                      {canReviewKyc && (
+                        <>
+                          <button
+                            type="button"
+                            className="btn btn-secondary btn-xs"
+                            disabled={sendingDmId === u.discordId}
+                            onClick={() => handleSendKycDm(u)}
+                            title="Send Discord DM with direct KYC link"
+                          >
+                            {sendingDmId === u.discordId ? '...' : '🪪 KYC DM'}
+                          </button>
+                          <button
+                            type="button"
+                            className="btn btn-purple btn-xs"
+                            onClick={() => setAssistedUser(u)}
+                            title="Inspect, complete or verify KYC for user"
+                          >
+                            ✏️ Assist KYC
+                          </button>
+                        </>
+                      )}
                       {canManageRoles && (
                         <>
                           <button
@@ -687,7 +694,7 @@ export const UserManagementWorkspace: React.FC<Props> = ({
       )}
 
       {/* Staff Assisted KYC Modal */}
-      {assistedUser && (
+      {canReviewKyc && assistedUser && (
         <AssistedKycModal
           userId={assistedUser.discordId}
           userDisplayName={assistedUser.displayName || assistedUser.username}
@@ -703,18 +710,22 @@ export const UserManagementWorkspace: React.FC<Props> = ({
           discordId={detailsUser.discordId}
           isOpen={Boolean(detailsUser)}
           onClose={() => setDetailsUser(null)}
-          onAssistKyc={(u) => {
-            setDetailsUser(null);
-            setAssistedUser({
-              discordId: u.discordId,
-              displayName: u.displayName,
-              username: u.username,
-              isActive: true,
-              advertiserRank: null,
-              roles: [],
-              createdAt: new Date().toISOString(),
-            });
-          }}
+          onAssistKyc={
+            canReviewKyc
+              ? (u) => {
+                  setDetailsUser(null);
+                  setAssistedUser({
+                    discordId: u.discordId,
+                    displayName: u.displayName,
+                    username: u.username,
+                    isActive: true,
+                    advertiserRank: null,
+                    roles: [],
+                    createdAt: new Date().toISOString(),
+                  });
+                }
+              : undefined
+          }
         />
       )}
     </div>
