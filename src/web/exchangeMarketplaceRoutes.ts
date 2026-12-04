@@ -254,7 +254,7 @@ exchangeMarketplaceRouter.patch(
 exchangeMarketplaceRouter.patch(
   '/api/admin/exchange/users/:discordId/exchanger-role',
   requireAuth,
-  requireLivePermission([Permission.EXCHANGER_APPLICATION_REVIEW, Permission.SENSITIVE_IDENTITY_REVIEW]),
+  requireLivePermission(Permission.EXCHANGER_APPLICATION_REVIEW),
   requireCsrf,
   async (req: Request, res: Response): Promise<void> => {
     try {

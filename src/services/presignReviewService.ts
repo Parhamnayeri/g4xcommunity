@@ -317,7 +317,7 @@ export async function toggleBoosterRolePresign(
   const eligibleRoles = await getUserEligibleRoles(userId, order.gameSlug, client);
   const isEligible =
     eligibleRoles.includes(normRole) ||
-    isStaff ||
+    (isStaff && !approval) ||
     (normRole === 'booster' && Boolean(approval)) ||
     (normRole === 'pilot' && (approval?.approvalType === 'pilot' || user?.userRoles.some((r) => r.roleKey === 'pilot')));
 
