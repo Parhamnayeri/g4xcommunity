@@ -5,6 +5,7 @@ import { PayoutDestinationCard } from '../components/withdraw/PayoutDestinationC
 import { WithdrawalQuoteForm } from '../components/withdraw/WithdrawalQuoteForm';
 import { ManualScheduleNotice } from '../components/withdraw/ManualScheduleNotice';
 import { WithdrawalHistoryTable } from '../components/withdraw/WithdrawalHistoryTable';
+import { useAuth } from '../hooks/useAuth';
 import {
   WithdrawalWalletData,
   WithdrawalPolicyData,
@@ -14,6 +15,8 @@ import {
 import { fetchWithdrawalOverview } from '../services/withdraw';
 
 export const WithdrawPage: React.FC = () => {
+  const { status, hasRole } = useAuth();
+  const isOwner = status === 'authenticated' && hasRole('owner');
   const [wallet, setWallet] = useState<WithdrawalWalletData | null>(null);
   const [policy, setPolicy] = useState<WithdrawalPolicyData | null>(null);
   const [preference, setPreference] = useState<UserPayoutPreferenceData | null>(null);
@@ -22,6 +25,12 @@ export const WithdrawPage: React.FC = () => {
   const [refreshing, setRefreshing] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
   const [lastUpdated, setLastUpdated] = useState<number>(Date.now());
+
+  useEffect(() => {
+    if (!isOwner) {
+      setTreasury(null);
+    }
+  }, [isOwner]);
 
   const loadOverview = useCallback(async (isSilent = false) => {
     if (!isSilent) setLoading(true);
@@ -34,14 +43,18 @@ export const WithdrawPage: React.FC = () => {
         setWallet(data.wallet);
         setPolicy(data.policy);
         setPreference(data.payoutPreference);
-        if (data.siteTreasury) {
+        if (isOwner && data.siteTreasury) {
           setTreasury(data.siteTreasury);
+        } else {
+          setTreasury(null);
         }
       } else {
+        setTreasury(null);
         setError(data.error || 'Failed to retrieve withdrawal overview.');
       }
     } catch (err: any) {
       if (err.status === 401) {
+        setTreasury(null);
         window.location.href = '/auth/discord';
         return;
       }
@@ -50,7 +63,7 @@ export const WithdrawPage: React.FC = () => {
       setLoading(false);
       setRefreshing(false);
     }
-  }, []);
+  }, [isOwner]);
 
   useEffect(() => {
     loadOverview();
@@ -149,8 +162,8 @@ export const WithdrawPage: React.FC = () => {
 
         {!loading && wallet && policy && (
           <>
-            {/* 0. Site Treasury & Balances from Orders & Pending Settlement */}
-            {treasury && (
+            {/* 0. Site Treasury & Balances from Orders & Pending Settlement (Owner Only) */}
+            {isOwner && treasury && (
               <SiteTreasuryCards
                 treasury={treasury}
                 onRefresh={() => loadOverview(true)}

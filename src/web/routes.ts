@@ -1242,16 +1242,23 @@ const handleWithdrawalsOverview = async (req: Request, res: Response): Promise<v
   try {
     const { user } = req as AuthenticatedRequest;
 
+    // Prevent shared or browser caching of financial and treasury payloads
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, private');
+    res.setHeader('Pragma', 'no-cache');
+
+    // Authoritative server-side Owner check before executing any privileged treasury queries
+    const hasOwnerRole = Boolean(user.userRoles?.some((r: any) => r.roleKey === 'owner'));
+    const ownerAuth = hasOwnerRole
+      ? await authorize(user.discordId, Permission.SYSTEM_CONFIG_MANAGE)
+      : { allowed: false };
+    const isAuthoritativeOwner = hasOwnerRole && ownerAuth.allowed;
+
     const [
       walletSummary,
       activeWithdrawalsRaw,
       adminRateConfig,
       cutoffConfig,
       pref,
-      orderRevenueAgg,
-      pendingSettlementsAll,
-      treasuryUsdtConfig,
-      treasuryIrtConfig,
     ] = await Promise.all([
       getWalletV2Summary(user.discordId),
       prisma.boosterWithdrawalRequest.findMany({
@@ -1273,38 +1280,6 @@ const handleWithdrawalsOverview = async (req: Request, res: Response): Promise<v
       prisma.systemFinancialConfig.findUnique({ where: { key: 'admin_usd_irt_rate' } }),
       prisma.systemFinancialConfig.findUnique({ where: { key: 'irt_payout_tuesday_cutoff_hour' } }),
       prisma.userPayoutPreference.findUnique({ where: { userId: user.discordId } }),
-      prisma.order.aggregate({
-        where: {
-          status: { notIn: ['cancelled', 'draft'] },
-        },
-        _sum: {
-          platformFeeMinor: true,
-          grossAmountMinor: true,
-        },
-      }),
-      prisma.boosterWithdrawalRequest.findMany({
-        where: {
-          status: {
-            in: [
-              BoosterWithdrawalStatus.QUOTED,
-              BoosterWithdrawalStatus.USER_CONFIRMED,
-              BoosterWithdrawalStatus.REQUESTED,
-              BoosterWithdrawalStatus.RESERVED,
-              BoosterWithdrawalStatus.UNDER_ADMIN_REVIEW,
-              BoosterWithdrawalStatus.PROCESSING,
-            ],
-          },
-        },
-        select: {
-          payoutMethod: true,
-          requestedUsdCents: true,
-          netUsdCents: true,
-          quotedNetPayoutAmount: true,
-          status: true,
-        },
-      }),
-      prisma.systemFinancialConfig.findUnique({ where: { key: 'site_treasury_usdt' } }),
-      prisma.systemFinancialConfig.findUnique({ where: { key: 'site_treasury_irt' } }),
     ]);
 
     const pendingWithdrawalRequestsCents = activeWithdrawalsRaw.reduce(
@@ -1320,50 +1295,108 @@ const handleWithdrawalsOverview = async (req: Request, res: Response): Promise<v
     const irtTuesdayCutoffHour = cutoffConfig?.value ? Number(cutoffConfig.value) : 10;
     const livePayoutsEnabled = process.env.FINANCE_V2_LIVE_PAYOUTS_ENABLED === 'true';
 
-    // Site Treasury & Settlement Requirements Calculation
-    const siteOrderRevenueCents = orderRevenueAgg._sum.platformFeeMinor || 0;
-    const siteOrderRevenueUsd = (siteOrderRevenueCents / 100).toFixed(2);
-    const siteGrossVolumeCents = orderRevenueAgg._sum.grossAmountMinor || 0;
-    const siteGrossVolumeUsd = (siteGrossVolumeCents / 100).toFixed(2);
+    let siteTreasury:
+      | {
+          siteOrderRevenueUsd: string;
+          siteOrderRevenueCents: number;
+          siteGrossVolumeUsd: string;
+          siteGrossVolumeCents: number;
+          siteUsdtBalance: string;
+          siteIrtBalance: number;
+          settlementNeeded: {
+            totalUsd: string;
+            totalUsdCents: number;
+            usdtNeeded: string;
+            irtNeeded: number;
+            pendingCount: number;
+          };
+          isOwner: boolean;
+        }
+      | undefined;
 
-    const siteUsdtBalance = treasuryUsdtConfig?.value ? parseFloat(treasuryUsdtConfig.value) : 0;
-    const siteIrtBalance = treasuryIrtConfig?.value ? parseFloat(treasuryIrtConfig.value) : 0;
+    if (isAuthoritativeOwner) {
+      const [
+        orderRevenueAgg,
+        pendingSettlementsAll,
+        treasuryUsdtConfig,
+        treasuryIrtConfig,
+      ] = await Promise.all([
+        prisma.order.aggregate({
+          where: {
+            status: { notIn: ['cancelled', 'draft'] },
+          },
+          _sum: {
+            platformFeeMinor: true,
+            grossAmountMinor: true,
+          },
+        }),
+        prisma.boosterWithdrawalRequest.findMany({
+          where: {
+            status: {
+              in: [
+                BoosterWithdrawalStatus.QUOTED,
+                BoosterWithdrawalStatus.USER_CONFIRMED,
+                BoosterWithdrawalStatus.REQUESTED,
+                BoosterWithdrawalStatus.RESERVED,
+                BoosterWithdrawalStatus.UNDER_ADMIN_REVIEW,
+                BoosterWithdrawalStatus.PROCESSING,
+              ],
+            },
+          },
+          select: {
+            payoutMethod: true,
+            requestedUsdCents: true,
+            netUsdCents: true,
+            quotedNetPayoutAmount: true,
+            status: true,
+          },
+        }),
+        prisma.systemFinancialConfig.findUnique({ where: { key: 'site_treasury_usdt' } }),
+        prisma.systemFinancialConfig.findUnique({ where: { key: 'site_treasury_irt' } }),
+      ]);
 
-    let pendingSettlementUsdCents = 0;
-    let pendingUsdtAmount = 0;
-    let pendingIrtAmount = 0;
+      const siteOrderRevenueCents = orderRevenueAgg._sum.platformFeeMinor || 0;
+      const siteOrderRevenueUsd = (siteOrderRevenueCents / 100).toFixed(2);
+      const siteGrossVolumeCents = orderRevenueAgg._sum.grossAmountMinor || 0;
+      const siteGrossVolumeUsd = (siteGrossVolumeCents / 100).toFixed(2);
 
-    for (const pw of pendingSettlementsAll) {
-      pendingSettlementUsdCents += pw.requestedUsdCents || 0;
-      if (pw.payoutMethod === 'USDT_BEP20') {
-        const netAmt = parseFloat(pw.quotedNetPayoutAmount || '0');
-        pendingUsdtAmount += isNaN(netAmt) ? (pw.netUsdCents / 100) : netAmt;
-      } else if (pw.payoutMethod === 'IRT_BANK') {
-        const netAmt = parseFloat(pw.quotedNetPayoutAmount || '0');
-        pendingIrtAmount += isNaN(netAmt) ? 0 : netAmt;
+      const siteUsdtBalance = treasuryUsdtConfig?.value ? parseFloat(treasuryUsdtConfig.value) : 0;
+      const siteIrtBalance = treasuryIrtConfig?.value ? parseFloat(treasuryIrtConfig.value) : 0;
+
+      let pendingSettlementUsdCents = 0;
+      let pendingUsdtAmount = 0;
+      let pendingIrtAmount = 0;
+
+      for (const pw of pendingSettlementsAll) {
+        pendingSettlementUsdCents += pw.requestedUsdCents || 0;
+        if (pw.payoutMethod === 'USDT_BEP20') {
+          const netAmt = parseFloat(pw.quotedNetPayoutAmount || '0');
+          pendingUsdtAmount += isNaN(netAmt) ? (pw.netUsdCents / 100) : netAmt;
+        } else if (pw.payoutMethod === 'IRT_BANK') {
+          const netAmt = parseFloat(pw.quotedNetPayoutAmount || '0');
+          pendingIrtAmount += isNaN(netAmt) ? 0 : netAmt;
+        }
       }
+
+      siteTreasury = {
+        siteOrderRevenueUsd,
+        siteOrderRevenueCents,
+        siteGrossVolumeUsd,
+        siteGrossVolumeCents,
+        siteUsdtBalance: siteUsdtBalance.toFixed(2),
+        siteIrtBalance: Math.round(siteIrtBalance),
+        settlementNeeded: {
+          totalUsd: (pendingSettlementUsdCents / 100).toFixed(2),
+          totalUsdCents: pendingSettlementUsdCents,
+          usdtNeeded: pendingUsdtAmount.toFixed(2),
+          irtNeeded: Math.round(pendingIrtAmount),
+          pendingCount: pendingSettlementsAll.length,
+        },
+        isOwner: true,
+      };
     }
 
-    const isOwner = Boolean(user.userRoles?.some((r: any) => r.roleKey === 'owner'));
-
-    const siteTreasury = {
-      siteOrderRevenueUsd,
-      siteOrderRevenueCents,
-      siteGrossVolumeUsd,
-      siteGrossVolumeCents,
-      siteUsdtBalance: siteUsdtBalance.toFixed(2),
-      siteIrtBalance: Math.round(siteIrtBalance),
-      settlementNeeded: {
-        totalUsd: (pendingSettlementUsdCents / 100).toFixed(2),
-        totalUsdCents: pendingSettlementUsdCents,
-        usdtNeeded: pendingUsdtAmount.toFixed(2),
-        irtNeeded: Math.round(pendingIrtAmount),
-        pendingCount: pendingSettlementsAll.length,
-      },
-      isOwner,
-    };
-
-    res.json({
+    const responsePayload: Record<string, any> = {
       success: true,
       wallet: {
         availableCents: walletSummary.availableCents,
@@ -1393,7 +1426,6 @@ const handleWithdrawalsOverview = async (req: Request, res: Response): Promise<v
         livePayoutsEnabled,
         scheduleSummary: 'Wednesday and Saturday manual batch disbursements. Tuesday morning cutoff applies for IRT.',
       },
-      siteTreasury,
       payoutPreference: pref
         ? {
             bankAccountHolder: pref.bankAccountHolder,
@@ -1405,7 +1437,13 @@ const handleWithdrawalsOverview = async (req: Request, res: Response): Promise<v
             updatedAt: pref.updatedAt,
           }
         : null,
-    });
+    };
+
+    if (siteTreasury) {
+      responsePayload.siteTreasury = siteTreasury;
+    }
+
+    res.json(responsePayload);
   } catch (err: any) {
     console.error('[Withdrawal API] Overview retrieval error:', err);
     res.status(500).json({ error: 'Failed to retrieve withdrawal overview' });

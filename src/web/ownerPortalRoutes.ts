@@ -870,6 +870,8 @@ ownerPortalRouter.get(
   requireAuth,
   requireOwnerPortalAccess,
   async (_req: Request, res: Response): Promise<void> => {
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, private');
+    res.setHeader('Pragma', 'no-cache');
     try {
       const [treasuryUsdt, treasuryIrt, orderRevenueAgg, pendingWithdrawals, auditLogs] = await Promise.all([
         prisma.systemFinancialConfig.findUnique({ where: { key: 'site_treasury_usdt' } }),

@@ -13,7 +13,9 @@ import {
 } from '../types/withdraw';
 
 export async function fetchWithdrawalOverview(): Promise<WithdrawalOverviewResponse> {
-  return await apiRequest<WithdrawalOverviewResponse>('/api/withdrawals/overview');
+  return await apiRequest<WithdrawalOverviewResponse>('/api/withdrawals/overview', {
+    cache: 'no-store',
+  });
 }
 
 export async function updatePayoutPreferences(
@@ -77,7 +79,9 @@ export async function fetchOwnerTreasury(): Promise<{
   transactions: any[];
   error?: string;
 }> {
-  return await apiRequest('/api/owner/treasury');
+  return await apiRequest('/api/owner/treasury', {
+    cache: 'no-store',
+  });
 }
 
 export async function adjustOwnerTreasury(data: {

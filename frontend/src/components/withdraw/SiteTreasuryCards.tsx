@@ -1,7 +1,8 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { Card } from '../ui/Card';
 import { SiteTreasuryData } from '../../types/withdraw';
 import { adjustOwnerTreasury } from '../../services/withdraw';
+import { useAuth } from '../../hooks/useAuth';
 
 interface SiteTreasuryCardsProps {
   treasury: SiteTreasuryData;
@@ -9,6 +10,8 @@ interface SiteTreasuryCardsProps {
 }
 
 export const SiteTreasuryCards: React.FC<SiteTreasuryCardsProps> = ({ treasury, onRefresh }) => {
+  const { status, hasRole } = useAuth();
+  const isOwner = status === 'authenticated' && hasRole('owner') && Boolean(treasury?.isOwner);
   const [showModal, setShowModal] = useState(false);
   const [currency, setCurrency] = useState<'USDT' | 'IRT'>('USDT');
   const [action, setAction] = useState<'DEPOSIT' | 'WITHDRAW'>('DEPOSIT');
@@ -16,6 +19,16 @@ export const SiteTreasuryCards: React.FC<SiteTreasuryCardsProps> = ({ treasury, 
   const [description, setDescription] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [feedback, setFeedback] = useState<{ text: string; type: 'success' | 'error' } | null>(null);
+
+  useEffect(() => {
+    if (!isOwner) {
+      setShowModal(false);
+    }
+  }, [isOwner]);
+
+  if (!isOwner) {
+    return null;
+  }
 
   const handleAdjustSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
