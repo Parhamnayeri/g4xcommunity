@@ -130,6 +130,9 @@ jobs:
       - name: Run central permissions & authorization suite
         run: npm run test:permissions
 
+      - name: Run site treasury Owner-only security suite
+        run: npm run test:treasury-access
+
       - name: Run Discord command registry suite
         run: npm run test:discord-commands
 

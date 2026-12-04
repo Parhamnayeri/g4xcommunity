@@ -12,9 +12,12 @@ import {
   WithdrawalPayoutMethod,
 } from '../types/withdraw';
 
-export async function fetchWithdrawalOverview(): Promise<WithdrawalOverviewResponse> {
+export async function fetchWithdrawalOverview(options?: {
+  signal?: AbortSignal;
+}): Promise<WithdrawalOverviewResponse> {
   return await apiRequest<WithdrawalOverviewResponse>('/api/withdrawals/overview', {
     cache: 'no-store',
+    signal: options?.signal,
   });
 }
 

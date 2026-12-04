@@ -6,12 +6,21 @@
  */
 
 import assert from 'node:assert/strict';
-import fs from 'node:fs';
 import path from 'node:path';
 import request from 'supertest';
 import prisma from '../database/db';
 import { app, sessionStore } from '../web/server';
 import { resolveDatabaseOwner } from '../web/ownerGate';
+
+interface TreasuryAuthSnapshot {
+  userId: string | null;
+  isOwner: boolean;
+  status: 'loading' | 'authenticated' | 'unauthenticated' | 'error';
+}
+
+const { TreasuryRequestTracker } = require(
+  path.join(process.cwd(), 'frontend', 'src', 'utils', 'treasuryStateGuard')
+);
 
 async function createAuthenticatedAgent(userId: string) {
   const agent = request.agent(app);
@@ -71,6 +80,149 @@ function assertPersonalWithdrawalFieldsPresent(body: any, label: string) {
   assert.ok('payoutPreference' in body, `${label}: payoutPreference key must be present`);
 }
 
+async function runBehavioralFrontendTreasuryStateTests() {
+  const sampleTreasury = {
+    siteOrderRevenueUsd: '250.00',
+    siteOrderRevenueCents: 25000,
+    siteGrossVolumeUsd: '1000.00',
+    siteGrossVolumeCents: 100000,
+    siteUsdtBalance: '500.00',
+    siteIrtBalance: 10000000,
+    settlementNeeded: {
+      totalUsd: '50.00',
+      totalUsdCents: 5000,
+      usdtNeeded: '50.00',
+      irtNeeded: 0,
+      pendingCount: 1,
+    },
+    isOwner: true,
+  };
+
+  type SampleTreasury = typeof sampleTreasury;
+
+  // Simulated frontend controller mirroring WithdrawPage.tsx state + TreasuryRequestTracker
+  let currentAuth: TreasuryAuthSnapshot = { userId: 'owner_A', isOwner: true, status: 'authenticated' };
+  const state: { treasury: SampleTreasury | null; error: string | null } = {
+    treasury: null,
+    error: null,
+  };
+  const tracker = new TreasuryRequestTracker();
+
+  const simulateAuthChange = (nextAuth: TreasuryAuthSnapshot) => {
+    currentAuth = nextAuth;
+    tracker.invalidate();
+    if (!currentAuth.isOwner || currentAuth.status !== 'authenticated') {
+      state.treasury = null;
+    }
+  };
+
+  const simulateDelayedLoad = async (
+    fetcher: () => Promise<{ success: boolean; siteTreasury?: SampleTreasury }>
+  ) => {
+    const captured = tracker.beginRequest(currentAuth);
+    state.error = null;
+    try {
+      const data = await fetcher();
+      if (captured.generation !== tracker.currentGeneration) {
+        return 'ignored_stale';
+      }
+      if (data.success) {
+        const resolution = tracker.resolveTreasuryUpdate(captured, currentAuth, data);
+        state.treasury = resolution.accept ? (resolution.nextTreasury as SampleTreasury | null) : null;
+        return resolution.accept ? 'applied' : 'rejected';
+      }
+      state.treasury = null;
+      state.error = 'failed';
+      return 'failed_response';
+    } catch {
+      state.treasury = null;
+      state.error = 'network_error';
+      return 'errored';
+    }
+  };
+
+  // B1: Initial Owner load populates treasury
+  const r1 = await simulateDelayedLoad(async () => ({ success: true, siteTreasury: sampleTreasury }));
+  assert.strictEqual(r1, 'applied');
+  assert.strictEqual(state.treasury?.siteUsdtBalance, '500.00', 'Initial Owner load sets state.treasury');
+
+  // B2: Logout during an in-flight delayed Owner response clears treasury and rejects late response
+  let releaseDelayedOwner!: (v: { success: boolean; siteTreasury?: SampleTreasury }) => void;
+  const delayedPromise = simulateDelayedLoad(
+    () =>
+      new Promise((resolve) => {
+        releaseDelayedOwner = resolve;
+      })
+  );
+  simulateAuthChange({ userId: null, isOwner: false, status: 'unauthenticated' });
+  assert.strictEqual(state.treasury, null, 'Logout immediately clears state.treasury');
+  releaseDelayedOwner({ success: true, siteTreasury: sampleTreasury });
+  const r2 = await delayedPromise;
+  assert.strictEqual(r2, 'ignored_stale', 'Delayed Owner response after logout must be ignored');
+  assert.strictEqual(state.treasury, null, 'Delayed Owner response after logout must NOT repopulate state.treasury');
+
+  // B3: Account switch from Owner A to Booster B while Owner A request is in flight
+  simulateAuthChange({ userId: 'owner_A', isOwner: true, status: 'authenticated' });
+  let releaseOwnerA!: (v: { success: boolean; siteTreasury?: SampleTreasury }) => void;
+  const ownerAPromise = simulateDelayedLoad(
+    () =>
+      new Promise((resolve) => {
+        releaseOwnerA = resolve;
+      })
+  );
+  simulateAuthChange({ userId: 'booster_B', isOwner: false, status: 'authenticated' });
+  releaseOwnerA({ success: true, siteTreasury: sampleTreasury });
+  await ownerAPromise;
+  assert.strictEqual(state.treasury, null, 'Account switch to non-owner blocks delayed Owner A treasury payload');
+
+  // B4: Out-of-order responses: Owner A request #1 delayed behind Owner B request #2
+  simulateAuthChange({ userId: 'owner_A', isOwner: true, status: 'authenticated' });
+  let releaseReq1!: (v: { success: boolean; siteTreasury?: SampleTreasury }) => void;
+  const req1 = simulateDelayedLoad(
+    () =>
+      new Promise((resolve) => {
+        releaseReq1 = resolve;
+      })
+  );
+  simulateAuthChange({ userId: 'owner_B', isOwner: true, status: 'authenticated' });
+  const ownerBTreasury = { ...sampleTreasury, siteUsdtBalance: '999.00' };
+  const req2 = await simulateDelayedLoad(async () => ({ success: true, siteTreasury: ownerBTreasury }));
+  assert.strictEqual(req2, 'applied');
+  assert.strictEqual((state.treasury as SampleTreasury | null)?.siteUsdtBalance, '999.00');
+  releaseReq1({ success: true, siteTreasury: sampleTreasury });
+  const req1Result = await req1;
+  assert.strictEqual(req1Result, 'ignored_stale');
+  assert.strictEqual((state.treasury as SampleTreasury | null)?.siteUsdtBalance, '999.00', 'Stale Owner A response must not overwrite Owner B state');
+
+  // B5: Owner role revocation mid-flight prevents late treasury population
+  simulateAuthChange({ userId: 'owner_A', isOwner: true, status: 'authenticated' });
+  await simulateDelayedLoad(async () => ({ success: true, siteTreasury: sampleTreasury }));
+  assert.ok(state.treasury !== null);
+  let releaseBeforeRevoke!: (v: { success: boolean; siteTreasury?: SampleTreasury }) => void;
+  const preRevokeReq = simulateDelayedLoad(
+    () =>
+      new Promise((resolve) => {
+        releaseBeforeRevoke = resolve;
+      })
+  );
+  simulateAuthChange({ userId: 'owner_A', isOwner: false, status: 'authenticated' });
+  assert.strictEqual(state.treasury, null, 'Role revocation immediately clears state.treasury');
+  releaseBeforeRevoke({ success: true, siteTreasury: sampleTreasury });
+  await preRevokeReq;
+  assert.strictEqual(state.treasury, null, 'Delayed response after role revocation must NOT repopulate state.treasury');
+
+  // B6: Failed overview request clears previously loaded treasuryState
+  simulateAuthChange({ userId: 'owner_A', isOwner: true, status: 'authenticated' });
+  await simulateDelayedLoad(async () => ({ success: true, siteTreasury: sampleTreasury }));
+  assert.ok(state.treasury !== null);
+  const failedResult = await simulateDelayedLoad(async () => {
+    throw new Error('500 Internal Server Error');
+  });
+  assert.strictEqual(failedResult, 'errored');
+  assert.strictEqual(state.error, 'network_error');
+  assert.strictEqual(state.treasury, null, 'Failed overview request must clear previously loaded state.treasury');
+}
+
 async function runWithdrawTreasuryAccessSuite() {
   console.log('\n================================================================');
   console.log('  TASK-002: SITE TREASURY OWNER-ONLY ACCESS SECURITY SUITE');
@@ -79,7 +231,7 @@ async function runWithdrawTreasuryAccessSuite() {
   const ts = Date.now();
   const nonOwnerRoles = ['admin', 'manager', 'staff', 'booster', 'pilot', 'advertiser', 'exchanger', 'customer', 'member'];
   const createdUserIds: string[] = [];
-  const ownerTestId = `treasury_owner_${ts}`;
+  const authoritativeOwnerId = process.env.OWNER_DISCORD_ID || '999999999999990001';
   const multiOwnerId = `treasury_multi_owner_${ts}`;
   const multiNonOwnerId = `treasury_multi_nonowner_${ts}`;
   const revocableOwnerId = `treasury_revocable_${ts}`;
@@ -96,16 +248,26 @@ async function runWithdrawTreasuryAccessSuite() {
       });
     }
 
-    // Create single-role Owner & multi-role Owner
-    await prisma.user.create({
-      data: {
-        discordId: ownerTestId,
-        username: `t_owner_${ts}`,
-        isActive: true,
-        userRoles: { create: [{ roleKey: 'owner' }] },
-      },
+    // Ensure single authoritative Owner snowflake exists for /api/owner/treasury* verification
+    const existingAuthOwner = await prisma.user.findUnique({
+      where: { discordId: authoritativeOwnerId },
+      include: { userRoles: true },
     });
-    createdUserIds.push(ownerTestId);
+    if (!existingAuthOwner) {
+      await prisma.user.create({
+        data: {
+          discordId: authoritativeOwnerId,
+          username: `auth_owner_${ts}`,
+          isActive: true,
+          userRoles: { create: [{ roleKey: 'owner' }] },
+        },
+      });
+      createdUserIds.push(authoritativeOwnerId);
+    } else if (!existingAuthOwner.userRoles.some((r) => r.roleKey === 'owner')) {
+      await prisma.userRole.create({
+        data: { userId: authoritativeOwnerId, roleKey: 'owner' },
+      });
+    }
 
     await prisma.user.create({
       data: {
@@ -174,7 +336,7 @@ async function runWithdrawTreasuryAccessSuite() {
     console.log('✅ [PASS] Unauthenticated treasury and withdrawal overview requests rejected (401)');
 
     // 2. Owner receives complete treasury data + no-store headers + personal wallet fields
-    const ownerClient = await createAuthenticatedAgent(ownerTestId);
+    const ownerClient = await createAuthenticatedAgent(authoritativeOwnerId);
     for (const url of ['/api/withdrawals/overview', '/withdrawals/overview']) {
       const res = await ownerClient.agent.get(url);
       assert.strictEqual(res.status, 200, `Owner GET ${url} must return 200`);
@@ -247,50 +409,39 @@ async function runWithdrawTreasuryAccessSuite() {
     assertNoSensitiveTreasuryFields(afterRevoke.body, 'Revoked owner');
     console.log('✅ [PASS] Owner role revocation immediately removes siteTreasury from subsequent responses');
 
-    // 6. Authoritative Owner treasury management endpoints remain operational
-    // Clean temporary owner roles first if testing resolveDatabaseOwner against existing DB state
-    await prisma.userRole.deleteMany({
-      where: { userId: { in: [ownerTestId, multiOwnerId, revocableOwnerId] }, roleKey: 'owner' },
-    });
+    // 6. Authoritative Owner treasury management endpoints remain operational (unconditional on isolated DB)
     const resolved = await resolveDatabaseOwner(prisma);
-    if (resolved.owner) {
-      const authOwnerClient = await createAuthenticatedAgent(resolved.owner.discordId);
-      const getT = await authOwnerClient.agent.get('/api/owner/treasury');
-      assert.strictEqual(getT.status, 200, 'Authoritative owner GET /api/owner/treasury must return 200');
-      assert.ok(String(getT.headers['cache-control'] || '').includes('no-store'));
-      assert.ok(getT.body.treasury && 'siteUsdtBalance' in getT.body.treasury);
+    assert.ok(resolved.owner, `Expected authoritative owner to resolve in isolated DB (reason=${resolved.reason})`);
+    const authOwnerClient = await createAuthenticatedAgent(resolved.owner.discordId);
+    const getT = await authOwnerClient.agent.get('/api/owner/treasury');
+    assert.strictEqual(getT.status, 200, 'Authoritative owner GET /api/owner/treasury must return 200');
+    assert.ok(String(getT.headers['cache-control'] || '').includes('no-store'));
+    assert.ok(getT.body.treasury && 'siteUsdtBalance' in getT.body.treasury);
+    const initialUsdt = parseFloat(getT.body.treasury.siteUsdtBalance);
 
-      const postT = await authOwnerClient.agent
-        .post('/api/owner/treasury/adjust')
-        .set('x-csrf-token', authOwnerClient.csrfToken)
-        .send({ currency: 'USDT', action: 'DEPOSIT', amount: 1, description: 'TASK-002 verification test' });
-      assert.strictEqual(postT.status, 200, 'Authoritative owner POST /api/owner/treasury/adjust must return 200');
-      console.log('✅ [PASS] Authoritative Owner GET /api/owner/treasury and POST /api/owner/treasury/adjust remain operational');
-    } else {
-      console.log('⚠️ [NOTE] Skipped /api/owner/treasury live adjustment check because DB has no single authoritative owner configured');
-    }
+    const depositT = await authOwnerClient.agent
+      .post('/api/owner/treasury/adjust')
+      .set('x-csrf-token', authOwnerClient.csrfToken)
+      .send({ currency: 'USDT', action: 'DEPOSIT', amount: 25, description: 'TASK-002.1 deposit verification' });
+    assert.strictEqual(depositT.status, 200, 'Authoritative owner DEPOSIT on /api/owner/treasury/adjust must return 200');
+    assert.strictEqual(parseFloat(depositT.body.newBalance), initialUsdt + 25);
 
-    // 7. Frontend source defense-in-depth & state clearing checks
-    const withdrawPageSrc = fs.readFileSync(
-      path.join(process.cwd(), 'frontend', 'src', 'pages', 'WithdrawPage.tsx'),
-      'utf8'
-    );
-    const treasuryCardsSrc = fs.readFileSync(
-      path.join(process.cwd(), 'frontend', 'src', 'components', 'withdraw', 'SiteTreasuryCards.tsx'),
-      'utf8'
-    );
-    assert.ok(withdrawPageSrc.includes("hasRole('owner')"), 'WithdrawPage must check hasRole("owner")');
-    assert.ok(withdrawPageSrc.includes('setTreasury(null)'), 'WithdrawPage must clear treasury state when unauthorized/absent');
-    assert.ok(withdrawPageSrc.includes('{isOwner && treasury && ('), 'WithdrawPage must render SiteTreasuryCards only when isOwner && treasury');
-    assert.ok(treasuryCardsSrc.includes("hasRole('owner')"), 'SiteTreasuryCards must enforce hasRole("owner")');
-    assert.ok(treasuryCardsSrc.includes('if (!isOwner) {\n    return null;\n  }') || treasuryCardsSrc.includes('if (!isOwner)'), 'SiteTreasuryCards must return null for non-owners');
-    console.log('✅ [PASS] Frontend WithdrawPage & SiteTreasuryCards enforce Owner-only rendering and clear stale treasury state');
+    const withdrawT = await authOwnerClient.agent
+      .post('/api/owner/treasury/adjust')
+      .set('x-csrf-token', authOwnerClient.csrfToken)
+      .send({ currency: 'USDT', action: 'WITHDRAW', amount: 25, description: 'TASK-002.1 withdraw verification' });
+    assert.strictEqual(withdrawT.status, 200, 'Authoritative owner WITHDRAW on /api/owner/treasury/adjust must return 200');
+    assert.strictEqual(parseFloat(withdrawT.body.newBalance), initialUsdt);
+    console.log('✅ [PASS] Authoritative Owner GET /api/owner/treasury and POST /api/owner/treasury/adjust (DEPOSIT & WITHDRAW) verified');
+
+    // 7. Behavioral frontend regression tests (delayed responses, out-of-order, logout, account switch, role revocation, errors)
+    await runBehavioralFrontendTreasuryStateTests();
+    console.log('✅ [PASS] Behavioral frontend treasury state guards verified (delayed/out-of-order, logout, account switch, role revocation, error clearing)');
 
     console.log('\n================================================================');
     console.log('  ALL TASK-002 SITE TREASURY SECURITY TESTS PASSED (100%)');
     console.log('================================================================\n');
   } finally {
-    // Restore site_treasury_usdt if modified
     if (existingTreasuryUsdt) {
       await prisma.systemFinancialConfig.update({
         where: { key: 'site_treasury_usdt' },
@@ -299,7 +450,9 @@ async function runWithdrawTreasuryAccessSuite() {
     } else {
       await prisma.systemFinancialConfig.deleteMany({ where: { key: 'site_treasury_usdt' } }).catch(() => {});
     }
-    await prisma.auditLog.deleteMany({ where: { reason: 'TASK-002 verification test' } }).catch(() => {});
+    await prisma.auditLog.deleteMany({
+      where: { reason: { in: ['TASK-002.1 deposit verification', 'TASK-002.1 withdraw verification'] } },
+    }).catch(() => {});
     await prisma.userRole.deleteMany({ where: { userId: { in: createdUserIds } } }).catch(() => {});
     await prisma.user.deleteMany({ where: { discordId: { in: createdUserIds } } }).catch(() => {});
   }
@@ -315,3 +468,4 @@ if (require.main === module) {
 }
 
 export { runWithdrawTreasuryAccessSuite };
+

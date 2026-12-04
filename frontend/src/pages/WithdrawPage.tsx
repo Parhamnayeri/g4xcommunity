@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { WithdrawalOverviewCards } from '../components/withdraw/WithdrawalOverviewCards';
 import { SiteTreasuryCards } from '../components/withdraw/SiteTreasuryCards';
 import { PayoutDestinationCard } from '../components/withdraw/PayoutDestinationCard';
@@ -6,6 +6,10 @@ import { WithdrawalQuoteForm } from '../components/withdraw/WithdrawalQuoteForm'
 import { ManualScheduleNotice } from '../components/withdraw/ManualScheduleNotice';
 import { WithdrawalHistoryTable } from '../components/withdraw/WithdrawalHistoryTable';
 import { useAuth } from '../hooks/useAuth';
+import {
+  TreasuryAuthSnapshot,
+  TreasuryRequestTracker,
+} from '../utils/treasuryStateGuard';
 import {
   WithdrawalWalletData,
   WithdrawalPolicyData,
@@ -15,7 +19,8 @@ import {
 import { fetchWithdrawalOverview } from '../services/withdraw';
 
 export const WithdrawPage: React.FC = () => {
-  const { status, hasRole } = useAuth();
+  const { user, status, hasRole } = useAuth();
+  const currentUserId = status === 'authenticated' ? user?.discordId ?? null : null;
   const isOwner = status === 'authenticated' && hasRole('owner');
   const [wallet, setWallet] = useState<WithdrawalWalletData | null>(null);
   const [policy, setPolicy] = useState<WithdrawalPolicyData | null>(null);
@@ -26,44 +31,99 @@ export const WithdrawPage: React.FC = () => {
   const [error, setError] = useState<string | null>(null);
   const [lastUpdated, setLastUpdated] = useState<number>(Date.now());
 
+  const trackerRef = useRef<TreasuryRequestTracker>(new TreasuryRequestTracker());
+  const abortControllerRef = useRef<AbortController | null>(null);
+  const latestAuthRef = useRef<TreasuryAuthSnapshot>({
+    userId: currentUserId,
+    isOwner,
+    status,
+  });
+  latestAuthRef.current = {
+    userId: currentUserId,
+    isOwner,
+    status,
+  };
+
   useEffect(() => {
-    if (!isOwner) {
+    trackerRef.current.invalidate();
+    abortControllerRef.current?.abort();
+    abortControllerRef.current = null;
+    if (!isOwner || status !== 'authenticated') {
       setTreasury(null);
     }
-  }, [isOwner]);
+    if (status === 'unauthenticated') {
+      setWallet(null);
+      setPolicy(null);
+      setPreference(null);
+    }
+  }, [currentUserId, isOwner, status]);
+
+  useEffect(() => {
+    return () => {
+      trackerRef.current.invalidate();
+      abortControllerRef.current?.abort();
+    };
+  }, []);
 
   const loadOverview = useCallback(async (isSilent = false) => {
+    if (status === 'loading') {
+      return;
+    }
+
+    abortControllerRef.current?.abort();
+    const controller = new AbortController();
+    abortControllerRef.current = controller;
+
+    const captured = trackerRef.current.beginRequest(latestAuthRef.current);
+
     if (!isSilent) setLoading(true);
     else setRefreshing(true);
     setError(null);
 
     try {
-      const data = await fetchWithdrawalOverview();
+      const data = await fetchWithdrawalOverview({ signal: controller.signal });
+      if (controller.signal.aborted) {
+        if (!latestAuthRef.current.isOwner) {
+          setTreasury(null);
+        }
+        return;
+      }
+
+      if (captured.generation !== trackerRef.current.currentGeneration) {
+        return;
+      }
+
       if (data.success) {
         setWallet(data.wallet);
         setPolicy(data.policy);
         setPreference(data.payoutPreference);
-        if (isOwner && data.siteTreasury) {
-          setTreasury(data.siteTreasury);
-        } else {
-          setTreasury(null);
-        }
+        const resolution = trackerRef.current.resolveTreasuryUpdate(
+          captured,
+          latestAuthRef.current,
+          data
+        );
+        setTreasury(resolution.accept ? resolution.nextTreasury : null);
       } else {
         setTreasury(null);
         setError(data.error || 'Failed to retrieve withdrawal overview.');
       }
     } catch (err: any) {
+      setTreasury(null);
+      if (controller.signal.aborted || err?.name === 'AbortError') {
+        return;
+      }
       if (err.status === 401) {
-        setTreasury(null);
         window.location.href = '/auth/discord';
         return;
       }
       setError(err.message || 'Unable to connect to financial settlement service.');
     } finally {
-      setLoading(false);
-      setRefreshing(false);
+      if (!controller.signal.aborted && captured.generation === trackerRef.current.currentGeneration) {
+        setLoading(false);
+        setRefreshing(false);
+      }
     }
-  }, [isOwner]);
+  }, [currentUserId, isOwner, status]);
 
   useEffect(() => {
     loadOverview();
