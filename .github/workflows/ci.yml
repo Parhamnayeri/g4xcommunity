@@ -145,6 +145,9 @@ jobs:
       - name: Run Owner Finance Center accounts & money management suite
         run: npm run test:finance:accounts
 
+      - name: Run Owner Finance Center transfers, transactions & payments suite
+        run: npm run test:finance:transactions
+
       - name: Run Discord command registry suite
         run: npm run test:discord-commands
 

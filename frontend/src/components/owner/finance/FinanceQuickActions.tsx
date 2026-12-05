@@ -15,11 +15,13 @@ import { AccountsModalRequest } from './accounts/FinanceAccountsWorkspace';
 interface FinanceQuickActionsProps {
   onNavigateSection: (section: FinanceCenterSection, initialSubTab?: FinancialSubTab) => void;
   onOpenAccountModal?: (req: AccountsModalRequest) => void;
+  onOpenTransferModal?: () => void;
 }
 
 export const FinanceQuickActions: React.FC<FinanceQuickActionsProps> = ({
   onNavigateSection,
   onOpenAccountModal,
+  onOpenTransferModal,
 }) => {
   const actions: {
     key: string;
@@ -54,8 +56,14 @@ export const FinanceQuickActions: React.FC<FinanceQuickActionsProps> = ({
     {
       key: 'transfer-money',
       label: 'Transfer Money',
-      hint: 'Open Transfers & Exchange',
-      onClick: () => onNavigateSection('transactions', 'transfers'),
+      hint: 'Move funds between business accounts',
+      onClick: () => {
+        if (onOpenTransferModal) {
+          onOpenTransferModal();
+        } else {
+          onNavigateSection('transactions');
+        }
+      },
     },
     {
       key: 'add-account',

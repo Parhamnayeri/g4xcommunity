@@ -42,12 +42,16 @@ interface FinanceAccountsWorkspaceProps {
   onNavigateSection: (section: FinanceCenterSection, initialSubTab?: FinancialSubTab) => void;
   externalModalRequest?: AccountsModalRequest;
   onConsumeExternalModal?: () => void;
+  onOpenTransferForAccount?: (accountId: string) => void;
+  onViewAccountTransactions?: (accountId: string) => void;
 }
 
 export const FinanceAccountsWorkspace: React.FC<FinanceAccountsWorkspaceProps> = ({
   onNavigateSection,
   externalModalRequest,
   onConsumeExternalModal,
+  onOpenTransferForAccount,
+  onViewAccountTransactions,
 }) => {
   const { user, hasRole } = useAuth();
   const isOwner = hasRole('owner');
@@ -275,7 +279,11 @@ export const FinanceAccountsWorkspace: React.FC<FinanceAccountsWorkspaceProps> =
                       onCorrectBalance={(item) => setCorrectingAccount(item)}
                       onViewHistory={(item) => setHistoryAccount(item)}
                       onToggleStatus={(item) => void handleToggleStatus(item)}
-                      onNavigateTransfer={() => onNavigateSection('transactions', 'transfers')}
+                      onNavigateTransfer={() =>
+                        onOpenTransferForAccount
+                          ? onOpenTransferForAccount(acc.id)
+                          : onNavigateSection('transactions')
+                      }
                     />
                   ))}
                 </div>
@@ -365,6 +373,11 @@ export const FinanceAccountsWorkspace: React.FC<FinanceAccountsWorkspaceProps> =
         <AccountHistoryDrawer
           account={historyAccount}
           onClose={() => setHistoryAccount(null)}
+          onViewAllTransactions={
+            onViewAccountTransactions
+              ? () => onViewAccountTransactions(historyAccount.id)
+              : undefined
+          }
         />
       )}
     </div>

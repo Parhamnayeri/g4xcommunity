@@ -25,12 +25,18 @@ import {
   recordManualBalanceAdjustment,
   correctFinancialAccountBalance,
   getAccountTransactions,
+  FINANCIAL_TX_SAFE_SELECT,
   FinancialAccountCategory,
   FinancialAccountType,
   FinancialCurrency,
   FinancialAccountStatus,
   TransactionDirection,
 } from '../services/financialAccountService';
+import {
+  executeInternalTransfer,
+  getActiveExchangeRate,
+  getActiveExchangeRateRecord,
+} from '../services/financialTransferAndWithdrawalService';
 
 export const ownerPortalRouter = Router();
 
@@ -1735,6 +1741,537 @@ ownerPortalRouter.get(
     }
   }
 );
+
+// ─────────────────────────────────────────────────────────────────────────────
+// 9. OWNER FINANCE CENTER TRANSFERS, TRANSACTIONS & PAYMENTS SUMMARY (TASK-004.3)
+// ─────────────────────────────────────────────────────────────────────────────
+
+function escapeOwnerCsvCell(value: unknown): string {
+  const str = String(value ?? '');
+  const safe = /^[=+\-@\t\r]/.test(str) ? `'${str}` : str;
+  return `"${safe.replace(/"/g, '""')}"`;
+}
+
+type UnifiedTransactionCategory =
+  | 'MONEY_IN'
+  | 'MONEY_OUT'
+  | 'INTERNAL_TRANSFER'
+  | 'CURRENCY_EXCHANGE'
+  | 'BALANCE_CORRECTION'
+  | 'WITHDRAWAL';
+
+interface UnifiedTransactionRecord {
+  id: string;
+  reference: string;
+  recordKind: 'TRANSACTION' | 'TRANSFER';
+  category: UnifiedTransactionCategory;
+  accountId: string;
+  accountName: string;
+  sourceAccountId: string | null;
+  sourceAccountName: string | null;
+  destinationAccountId: string | null;
+  destinationAccountName: string | null;
+  moneyInAmount: number | null;
+  moneyOutAmount: number | null;
+  sourceAmount: number | null;
+  sourceCurrency: string | null;
+  destinationAmount: number | null;
+  destinationCurrency: string | null;
+  currency: string;
+  exchangeRate: number | null;
+  feeAmount: number;
+  status: string;
+  reason: string;
+  description: string | null;
+  attachmentUrl: string | null;
+  actorName: string | null;
+  orderRef: string | null;
+  createdAt: string;
+}
+
+async function queryUnifiedFinanceCenterTransactions(params: {
+  category?: string;
+  accountId?: string;
+  currency?: string;
+  status?: string;
+  fromDate?: string;
+  toDate?: string;
+  search?: string;
+}) {
+  const accountId = params.accountId && params.accountId !== 'ALL' ? params.accountId : undefined;
+  const currency = params.currency && params.currency !== 'ALL' ? params.currency.toUpperCase() : undefined;
+  const statusFilter = params.status && params.status !== 'ALL' ? params.status.toUpperCase() : undefined;
+  const categoryFilter = params.category && params.category !== 'ALL' ? params.category.toUpperCase() : undefined;
+
+  const createdAtRange: { gte?: Date; lte?: Date } = {};
+  if (params.fromDate) {
+    const d = new Date(params.fromDate);
+    if (!Number.isNaN(d.getTime())) createdAtRange.gte = d;
+  }
+  if (params.toDate) {
+    const d = new Date(params.toDate);
+    if (!Number.isNaN(d.getTime())) {
+      d.setHours(23, 59, 59, 999);
+      createdAtRange.lte = d;
+    }
+  }
+
+  const [rawTxs, rawTransfers] = await Promise.all([
+    prisma.financialTransaction.findMany({
+      where: {
+        type: { not: 'INTERNAL_TRANSFER' },
+        ...(accountId ? { accountId } : {}),
+        ...(currency ? { currency } : {}),
+        ...(statusFilter ? { status: statusFilter } : {}),
+        ...(createdAtRange.gte || createdAtRange.lte ? { createdAt: createdAtRange } : {}),
+      },
+      orderBy: { createdAt: 'desc' },
+      take: 1000,
+      select: FINANCIAL_TX_SAFE_SELECT,
+    }),
+    prisma.internalTransfer.findMany({
+      where: {
+        ...(accountId
+          ? { OR: [{ sourceAccountId: accountId }, { destinationAccountId: accountId }] }
+          : {}),
+        ...(currency
+          ? { OR: [{ sourceCurrency: currency }, { destinationCurrency: currency }] }
+          : {}),
+        ...(statusFilter ? { status: statusFilter } : {}),
+        ...(createdAtRange.gte || createdAtRange.lte ? { createdAt: createdAtRange } : {}),
+      },
+      orderBy: { createdAt: 'desc' },
+      take: 1000,
+      include: {
+        sourceAccount: { select: { id: true, accountRef: true, name: true } },
+        destinationAccount: { select: { id: true, accountRef: true, name: true } },
+        admin: { select: { username: true } },
+      },
+    }),
+  ]);
+
+  const txItems: UnifiedTransactionRecord[] = rawTxs.map((tx) => {
+    const amt = Number(tx.amount);
+    const isCorrection = tx.reason.startsWith('Balance Correction:');
+    const category: UnifiedTransactionCategory = isCorrection
+      ? 'BALANCE_CORRECTION'
+      : tx.type === 'WITHDRAWAL'
+      ? 'WITHDRAWAL'
+      : tx.direction === 'CREDIT'
+      ? 'MONEY_IN'
+      : 'MONEY_OUT';
+
+    return {
+      id: `tx:${tx.id}`,
+      reference: tx.transactionRef,
+      recordKind: 'TRANSACTION',
+      category,
+      accountId: tx.accountId,
+      accountName: tx.account?.name || 'Unknown Account',
+      sourceAccountId: tx.direction === 'DEBIT' ? tx.accountId : null,
+      sourceAccountName: tx.direction === 'DEBIT' ? tx.account?.name || 'Unknown Account' : null,
+      destinationAccountId: tx.direction === 'CREDIT' ? tx.accountId : null,
+      destinationAccountName: tx.direction === 'CREDIT' ? tx.account?.name || 'Unknown Account' : null,
+      moneyInAmount: tx.direction === 'CREDIT' ? amt : null,
+      moneyOutAmount: tx.direction === 'DEBIT' ? amt : null,
+      sourceAmount: null,
+      sourceCurrency: null,
+      destinationAmount: null,
+      destinationCurrency: null,
+      currency: tx.currency,
+      exchangeRate: null,
+      feeAmount: 0,
+      status: tx.status,
+      reason: tx.reason,
+      description: tx.description || null,
+      attachmentUrl: tx.attachmentUrl || null,
+      actorName: tx.admin?.username || tx.adminId || null,
+      orderRef: tx.orderRef || null,
+      createdAt: tx.createdAt.toISOString(),
+    };
+  });
+
+  const transferItems: UnifiedTransactionRecord[] = rawTransfers.map((trf) => {
+    const isFx = trf.transferType === 'CURRENCY_CONVERSION';
+    const srcAmt = Number(trf.sourceAmount);
+    const dstAmt = Number(trf.destinationAmount);
+    return {
+      id: `trf:${trf.id}`,
+      reference: trf.transferRef,
+      recordKind: 'TRANSFER',
+      category: isFx ? 'CURRENCY_EXCHANGE' : 'INTERNAL_TRANSFER',
+      accountId: trf.sourceAccountId,
+      accountName: `${trf.sourceAccount?.name || trf.sourceAccountId} -> ${trf.destinationAccount?.name || trf.destinationAccountId}`,
+      sourceAccountId: trf.sourceAccountId,
+      sourceAccountName: trf.sourceAccount?.name || trf.sourceAccountId,
+      destinationAccountId: trf.destinationAccountId,
+      destinationAccountName: trf.destinationAccount?.name || trf.destinationAccountId,
+      moneyInAmount: accountId === trf.destinationAccountId ? dstAmt : null,
+      moneyOutAmount: accountId === trf.sourceAccountId ? srcAmt : null,
+      sourceAmount: srcAmt,
+      sourceCurrency: trf.sourceCurrency,
+      destinationAmount: dstAmt,
+      destinationCurrency: trf.destinationCurrency,
+      currency: isFx ? `${trf.sourceCurrency} -> ${trf.destinationCurrency}` : trf.sourceCurrency,
+      exchangeRate: trf.exchangeRate ?? null,
+      feeAmount: Number(trf.feeAmount),
+      status: trf.status,
+      reason: trf.description || (isFx ? 'Currency Exchange Transfer' : 'Internal Account Transfer'),
+      description: trf.description || null,
+      attachmentUrl: trf.attachmentUrl || null,
+      actorName: trf.admin?.username || trf.adminId || null,
+      orderRef: null,
+      createdAt: trf.createdAt.toISOString(),
+    };
+  });
+
+  const searchLower = (params.search || '').trim().toLowerCase();
+  const combined = [...txItems, ...transferItems]
+    .filter((item) => {
+      if (categoryFilter && item.category !== categoryFilter) return false;
+      if (searchLower) {
+        const hay = `${item.reference} ${item.accountName} ${item.reason} ${item.description || ''}`.toLowerCase();
+        if (!hay.includes(searchLower)) return false;
+      }
+      return true;
+    })
+    .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+
+  // Summaries separated by currency; internal transfers & balance corrections excluded from external Money In/Out
+  const completed = combined.filter((i) => i.status === 'COMPLETED');
+  const sumByCurrency = (items: UnifiedTransactionRecord[], picker: (i: UnifiedTransactionRecord) => number) => {
+    const totals: Record<string, number> = {};
+    for (const i of items) {
+      const curr = i.sourceCurrency || i.currency;
+      totals[curr] = (totals[curr] || 0) + picker(i);
+    }
+    return totals;
+  };
+
+  const externalIn = completed.filter((i) => i.category === 'MONEY_IN');
+  const externalOut = completed.filter((i) => i.category === 'MONEY_OUT' || i.category === 'WITHDRAWAL');
+  const internalTransfers = completed.filter((i) => i.category === 'INTERNAL_TRANSFER');
+  const fxTransfers = completed.filter((i) => i.category === 'CURRENCY_EXCHANGE');
+
+  return {
+    items: combined,
+    summary: {
+      externalMoneyInByCurrency: sumByCurrency(externalIn, (i) => i.moneyInAmount || 0),
+      externalMoneyOutByCurrency: sumByCurrency(externalOut, (i) => i.moneyOutAmount || 0),
+      internalTransferVolumeByCurrency: sumByCurrency(internalTransfers, (i) => i.sourceAmount || 0),
+      currencyExchangeSourceVolumeByCurrency: sumByCurrency(fxTransfers, (i) => i.sourceAmount || 0),
+      pendingCount: combined.filter((i) => i.status === 'PENDING' || i.status === 'PROCESSING').length,
+      totalMatchedCount: combined.length,
+    },
+  };
+}
+
+ownerPortalRouter.get(
+  ['/owner/finance-center/exchange-rate', '/api/owner/finance-center/exchange-rate'],
+  requireAuth,
+  requireOwnerPortalAccess,
+  async (req: Request, res: Response): Promise<void> => {
+    try {
+      setNoStoreHeaders(res);
+      const from = String(req.query.from || 'USD').toUpperCase();
+      const to = String(req.query.to || 'IRR').toUpperCase();
+      const [numericRate, record] = await Promise.all([
+        getActiveExchangeRate(from, to),
+        getActiveExchangeRateRecord(from, to),
+      ]);
+
+      res.json({
+        success: true,
+        fromCurrency: from,
+        toCurrency: to,
+        numericRate,
+        source: record?.source || 'SYSTEM_CONFIG',
+        effectiveAt: record?.effectiveAt || null,
+        rateRef: record?.rateRef || `FX-${from}-${to}`,
+      });
+    } catch (err: any) {
+      res.status(400).json({
+        success: false,
+        error: 'EXCHANGE_RATE_UNAVAILABLE',
+        message: err.message || 'Exchange rate unavailable for selected currencies',
+      });
+    }
+  }
+);
+
+ownerPortalRouter.post(
+  ['/owner/finance-center/transfers', '/api/owner/finance-center/transfers'],
+  requireAuth,
+  requireOwnerPortalAccess,
+  requireCsrf,
+  async (req: Request, res: Response): Promise<void> => {
+    try {
+      const user = (req as AuthenticatedRequest).user;
+      const {
+        sourceAccountId,
+        destinationAccountId,
+        sourceAmount,
+        feeAmount,
+        exchangeRate,
+        description,
+        attachmentUrl,
+        idempotencyKey,
+      } = req.body;
+
+      if (!sourceAccountId || !destinationAccountId) {
+        res.status(400).json({
+          success: false,
+          error: 'VALIDATION_ERROR',
+          message: 'Both sourceAccountId and destinationAccountId are required',
+        });
+        return;
+      }
+
+      const numAmount = Number(sourceAmount);
+      if (!Number.isFinite(numAmount) || !Number.isInteger(numAmount) || numAmount <= 0) {
+        res.status(400).json({
+          success: false,
+          error: 'VALIDATION_ERROR',
+          message: 'sourceAmount must be a positive integer in minor units',
+        });
+        return;
+      }
+
+      if (!description || !String(description).trim()) {
+        res.status(400).json({
+          success: false,
+          error: 'VALIDATION_ERROR',
+          message: 'A clear transfer reason is required',
+        });
+        return;
+      }
+
+      const transfer = await executeInternalTransfer({
+        sourceAccountId: String(sourceAccountId),
+        destinationAccountId: String(destinationAccountId),
+        sourceAmount: numAmount,
+        feeAmount: feeAmount !== undefined ? Number(feeAmount) : 0,
+        exchangeRate: exchangeRate !== undefined ? Number(exchangeRate) : undefined,
+        description: String(description).trim(),
+        attachmentUrl: attachmentUrl ? String(attachmentUrl).trim() : undefined,
+        adminId: user.discordId,
+        idempotencyKey: idempotencyKey ? String(idempotencyKey).trim() : undefined,
+      });
+
+      res.status(201).json({
+        success: true,
+        message: `Transferred ${transfer.formattedSourceAmount} -> ${transfer.formattedDestinationAmount}`,
+        transfer,
+      });
+    } catch (err: any) {
+      const isConflict = err.message?.includes('CONFLICT_ERROR');
+      const isNotFound = err.message?.includes('NOT_FOUND');
+      const isInsufficient = err.message?.includes('INSUFFICIENT_FUNDS');
+      const isValidation =
+        err.message?.includes('VALIDATION_ERROR') ||
+        err.message?.includes('ACCOUNT_INACTIVE') ||
+        err.message?.includes('INVALID_EXCHANGE_RATE');
+
+      const statusCode = isConflict ? 409 : isNotFound ? 404 : isInsufficient ? 422 : isValidation ? 400 : 500;
+      res.status(statusCode).json({
+        success: false,
+        error: isConflict
+          ? 'IDEMPOTENCY_CONFLICT'
+          : isInsufficient
+          ? 'INSUFFICIENT_FUNDS'
+          : isNotFound
+          ? 'ACCOUNT_NOT_FOUND'
+          : isValidation
+          ? 'VALIDATION_ERROR'
+          : 'TRANSFER_FAILED',
+        message: err.message || 'Failed to execute transfer',
+      });
+    }
+  }
+);
+
+ownerPortalRouter.get(
+  ['/owner/finance-center/transactions', '/api/owner/finance-center/transactions'],
+  requireAuth,
+  requireOwnerPortalAccess,
+  async (req: Request, res: Response): Promise<void> => {
+    try {
+      setNoStoreHeaders(res);
+      const { category, accountId, currency, status, fromDate, toDate, search, page, limit } = req.query;
+      const result = await queryUnifiedFinanceCenterTransactions({
+        category: category ? String(category) : undefined,
+        accountId: accountId ? String(accountId) : undefined,
+        currency: currency ? String(currency) : undefined,
+        status: status ? String(status) : undefined,
+        fromDate: fromDate ? String(fromDate) : undefined,
+        toDate: toDate ? String(toDate) : undefined,
+        search: search ? String(search) : undefined,
+      });
+
+      const pageNum = Math.max(1, parseInt(String(page || '1'), 10) || 1);
+      const limitNum = Math.min(100, Math.max(1, parseInt(String(limit || '20'), 10) || 20));
+      const total = result.items.length;
+      const start = (pageNum - 1) * limitNum;
+      const paged = result.items.slice(start, start + limitNum);
+
+      res.json({
+        success: true,
+        transactions: paged,
+        summary: result.summary,
+        pagination: {
+          page: pageNum,
+          limit: limitNum,
+          total,
+          totalPages: Math.max(1, Math.ceil(total / limitNum)),
+        },
+      });
+    } catch (err: any) {
+      res.status(500).json({
+        success: false,
+        error: 'FINANCE_CENTER_TRANSACTIONS_FAILED',
+        message: err.message || 'Failed to load consolidated transactions',
+      });
+    }
+  }
+);
+
+ownerPortalRouter.get(
+  ['/owner/finance-center/transactions/export-csv', '/api/owner/finance-center/transactions/export-csv'],
+  requireAuth,
+  requireOwnerPortalAccess,
+  async (req: Request, res: Response): Promise<void> => {
+    try {
+      setNoStoreHeaders(res);
+      const { category, accountId, currency, status, fromDate, toDate, search } = req.query;
+      const result = await queryUnifiedFinanceCenterTransactions({
+        category: category ? String(category) : undefined,
+        accountId: accountId ? String(accountId) : undefined,
+        currency: currency ? String(currency) : undefined,
+        status: status ? String(status) : undefined,
+        fromDate: fromDate ? String(fromDate) : undefined,
+        toDate: toDate ? String(toDate) : undefined,
+        search: search ? String(search) : undefined,
+      });
+
+      const headers = [
+        'Date',
+        'Reference',
+        'Category',
+        'Account / Flow',
+        'Source Account',
+        'Destination Account',
+        'Money In (Minor Units)',
+        'Money Out (Minor Units)',
+        'Currency',
+        'Exchange Rate',
+        'Fee (Minor Units)',
+        'Status',
+        'Reason',
+        'Description',
+        'Actor',
+      ];
+
+      const rows = result.items.map((item) => [
+        escapeOwnerCsvCell(item.createdAt),
+        escapeOwnerCsvCell(item.reference),
+        escapeOwnerCsvCell(item.category),
+        escapeOwnerCsvCell(item.accountName),
+        escapeOwnerCsvCell(item.sourceAccountName || ''),
+        escapeOwnerCsvCell(item.destinationAccountName || ''),
+        item.moneyInAmount ?? item.destinationAmount ?? '',
+        item.moneyOutAmount ?? item.sourceAmount ?? '',
+        escapeOwnerCsvCell(item.currency),
+        item.exchangeRate ?? '',
+        item.feeAmount,
+        escapeOwnerCsvCell(item.status),
+        escapeOwnerCsvCell(item.reason),
+        escapeOwnerCsvCell(item.description || ''),
+        escapeOwnerCsvCell(item.actorName || ''),
+      ]);
+
+      const csvContent = [headers.join(','), ...rows.map((r) => r.join(','))].join('\r\n');
+      res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+      res.setHeader('Content-Disposition', `attachment; filename="g4x-finance-transactions-${Date.now()}.csv"`);
+      res.send(csvContent);
+    } catch (err: any) {
+      res.status(500).json({
+        success: false,
+        error: 'EXPORT_FAILED',
+        message: err.message || 'Failed to export transactions CSV',
+      });
+    }
+  }
+);
+
+ownerPortalRouter.get(
+  ['/owner/finance-center/payments-summary', '/api/owner/finance-center/payments-summary'],
+  requireAuth,
+  requireOwnerPortalAccess,
+  async (_req: Request, res: Response): Promise<void> => {
+    try {
+      setNoStoreHeaders(res);
+      const sevenDaysAgo = new Date(Date.now() - 7 * 24 * 60 * 60 * 1000);
+
+      const [
+        pendingDepositReviewsCount,
+        pendingBoosterAgg,
+        processingBoosterCount,
+        pendingPlatformCount,
+        processingPlatformCount,
+        recentCompletedBoosterCount,
+        recentCompletedPlatformCount,
+      ] = await Promise.all([
+        prisma.advertiserFundingRequest.count({
+          where: {
+            status: {
+              in: [
+                'PAYMENT_SUBMITTED',
+                'PENDING_ADMIN_VERIFICATION',
+                'PENDING_VERIFICATION',
+                'PENDING_BUSINESS_CONFIRMATION',
+              ],
+            },
+          },
+        }),
+        prisma.boosterWithdrawalRequest.aggregate({
+          where: {
+            status: { in: ['REQUESTED', 'USER_CONFIRMED', 'RESERVED', 'UNDER_ADMIN_REVIEW'] },
+          },
+          _count: { _all: true },
+          _sum: { requestedUsdCents: true },
+        }),
+        prisma.boosterWithdrawalRequest.count({ where: { status: 'PROCESSING' } }),
+        prisma.platformWithdrawal.count({ where: { status: 'PENDING' } }),
+        prisma.platformWithdrawal.count({ where: { status: 'PROCESSING' } }),
+        prisma.boosterWithdrawalRequest.count({
+          where: { status: 'PAID', updatedAt: { gte: sevenDaysAgo } },
+        }),
+        prisma.platformWithdrawal.count({
+          where: { status: 'COMPLETED', updatedAt: { gte: sevenDaysAgo } },
+        }),
+      ]);
+
+      res.json({
+        success: true,
+        summary: {
+          pendingDepositReviewsCount,
+          pendingBoosterWithdrawalsCount: pendingBoosterAgg._count._all || 0,
+          pendingBoosterWithdrawalsUsdCents: pendingBoosterAgg._sum.requestedUsdCents || 0,
+          pendingPlatformWithdrawalsCount: pendingPlatformCount,
+          processingPaymentsCount: processingBoosterCount + processingPlatformCount,
+          recentCompletedPaymentsCount: recentCompletedBoosterCount + recentCompletedPlatformCount,
+        },
+      });
+    } catch (err: any) {
+      res.status(500).json({
+        success: false,
+        error: 'PAYMENTS_SUMMARY_FAILED',
+        message: err.message || 'Failed to fetch payments summary',
+      });
+    }
+  }
+);
+
 
 
 

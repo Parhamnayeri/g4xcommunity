@@ -14,11 +14,13 @@ import { FinanceRequestTracker } from '../../../../utils/financeCenterStateGuard
 interface AccountHistoryDrawerProps {
   account: UnifiedAccountAdapterItem;
   onClose: () => void;
+  onViewAllTransactions?: () => void;
 }
 
 export const AccountHistoryDrawer: React.FC<AccountHistoryDrawerProps> = ({
   account,
   onClose,
+  onViewAllTransactions,
 }) => {
   const [page, setPage] = useState(1);
   const [totalPages, setTotalPages] = useState(1);
@@ -142,11 +144,28 @@ export const AccountHistoryDrawer: React.FC<AccountHistoryDrawerProps> = ({
           </div>
         )}
 
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: 'auto' }}>
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: 'auto', flexWrap: 'wrap', gap: '0.5rem' }}>
           <span style={{ fontSize: '0.78rem', color: '#94A3B8' }}>
             Page {page} of {totalPages}
           </span>
           <div style={{ display: 'flex', gap: '0.5rem' }}>
+            {onViewAllTransactions && (
+              <button
+                type="button"
+                data-testid="drawer-view-all-tx-btn"
+                onClick={() => {
+                  onClose();
+                  onViewAllTransactions();
+                }}
+                style={{
+                  ...pageBtnStyle,
+                  border: '1px solid rgba(139, 92, 246, 0.5)',
+                  color: '#DDD6FE',
+                }}
+              >
+                View All Transactions &rarr;
+              </button>
+            )}
             <button
               type="button"
               disabled={page <= 1 || loading}

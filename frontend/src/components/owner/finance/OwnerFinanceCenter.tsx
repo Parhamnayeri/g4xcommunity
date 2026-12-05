@@ -1,10 +1,10 @@
 /**
  * frontend/src/components/owner/finance/OwnerFinanceCenter.tsx
  *
- * Root Finance Center container for `/owner?tab=finance` (TASK-004.1 + TASK-004.2).
+ * Root Finance Center container for `/owner?tab=finance` (TASK-004.1–004.3).
  * Manages the 5 primary URL-synced sections (`overview`, `accounts`,
  * `transactions`, `payments`, `advanced`), strict identity-scoped state
- * isolation, and the unified FinanceAccountsWorkspace.
+ * isolation, and consolidated Transfers, Transactions, and Payments workspaces.
  */
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
@@ -31,10 +31,10 @@ import {
   AccountsModalRequest,
   FinanceAccountsWorkspace,
 } from './accounts/FinanceAccountsWorkspace';
+import { FinanceTransactionsWorkspace } from './transactions/FinanceTransactionsWorkspace';
+import { FinancePaymentsWorkspace } from './payments/FinancePaymentsWorkspace';
 
 const WALLETS_SUB_TABS: FinancialSubTab[] = ['wallets'];
-const TRANSACTIONS_SUB_TABS: FinancialSubTab[] = ['transfers', 'adjustments'];
-const PAYMENTS_SUB_TABS: FinancialSubTab[] = ['deposits', 'withdrawals'];
 const ADVANCED_SUB_TABS: FinancialSubTab[] = [
   'ledger',
   'reconciliation',
@@ -64,6 +64,9 @@ export const OwnerFinanceCenter: React.FC<OwnerFinanceCenterProps> = ({ onNaviga
     Partial<Record<FinanceCenterSection, FinancialSubTab>>
   >({});
   const [pendingAccountModal, setPendingAccountModal] = useState<AccountsModalRequest>(null);
+  const [pendingTransferRequest, setPendingTransferRequest] = useState<{
+    accountId?: string;
+  } | null>(null);
 
   const [scopedOverview, setScopedOverview] =
     useState<IdentityScopedFinanceState<OwnerFinanceCenterOverviewResponse> | null>(null);
@@ -72,7 +75,6 @@ export const OwnerFinanceCenter: React.FC<OwnerFinanceCenterProps> = ({ onNaviga
 
   const requestTrackerRef = useRef<FinanceRequestTracker>(new FinanceRequestTracker());
 
-  // Pre-effect identity & role guard: never render previous-owner data after switch/logout/revocation
   const visibleOverview = resolveIdentityScopedFinanceState(
     scopedOverview,
     currentDiscordId,
@@ -116,6 +118,7 @@ export const OwnerFinanceCenter: React.FC<OwnerFinanceCenterProps> = ({ onNaviga
       requestTrackerRef.current.invalidateAll();
       setScopedOverview(null);
       setPendingAccountModal(null);
+      setPendingTransferRequest(null);
       setOverviewError(null);
       setLoadingOverview(false);
       return;
@@ -136,6 +139,15 @@ export const OwnerFinanceCenter: React.FC<OwnerFinanceCenterProps> = ({ onNaviga
       const next = new URLSearchParams(searchParams);
       next.set('tab', 'finance');
       next.set('section', section);
+      if (section !== 'transactions') {
+        next.delete('accountId');
+      }
+      if (section === 'payments') {
+        if (initialSubTab === 'withdrawals') next.set('sub', 'booster_withdrawals');
+        else if (initialSubTab === 'deposits') next.set('sub', 'deposits');
+      } else {
+        next.delete('sub');
+      }
       setSearchParams(next);
     },
     [searchParams, setSearchParams]
@@ -147,6 +159,26 @@ export const OwnerFinanceCenter: React.FC<OwnerFinanceCenterProps> = ({ onNaviga
       handleSelectSection('accounts');
     },
     [handleSelectSection]
+  );
+
+  const handleOpenTransferModal = useCallback(
+    (accountId?: string) => {
+      setPendingTransferRequest({ accountId });
+      handleSelectSection('transactions');
+    },
+    [handleSelectSection]
+  );
+
+  const handleViewAccountTransactions = useCallback(
+    (accountId: string) => {
+      const next = new URLSearchParams(searchParams);
+      next.set('tab', 'finance');
+      next.set('section', 'transactions');
+      next.set('accountId', accountId);
+      next.delete('sub');
+      setSearchParams(next);
+    },
+    [searchParams, setSearchParams]
   );
 
   if (!isOwner || !currentDiscordId) {
@@ -181,6 +213,7 @@ export const OwnerFinanceCenter: React.FC<OwnerFinanceCenterProps> = ({ onNaviga
           onRefresh={() => void loadOverview()}
           onNavigateSection={handleSelectSection}
           onOpenAccountModal={handleOpenAccountModalFromOverview}
+          onOpenTransferModal={() => handleOpenTransferModal()}
         />
       )}
 
@@ -216,6 +249,8 @@ export const OwnerFinanceCenter: React.FC<OwnerFinanceCenterProps> = ({ onNaviga
               onNavigateSection={handleSelectSection}
               externalModalRequest={pendingAccountModal}
               onConsumeExternalModal={() => setPendingAccountModal(null)}
+              onOpenTransferForAccount={(accId) => handleOpenTransferModal(accId)}
+              onViewAccountTransactions={(accId) => handleViewAccountTransactions(accId)}
             />
           )}
 
@@ -239,21 +274,16 @@ export const OwnerFinanceCenter: React.FC<OwnerFinanceCenterProps> = ({ onNaviga
       )}
 
       {activeSection === 'transactions' && (
-        <FinancialManagementWorkspace
-          key={`transactions-${currentDiscordId}`}
-          onNavigateTab={onNavigateTab}
-          initialSubTab={sectionSubTabOverrides.transactions || 'transfers'}
-          allowedSubTabs={TRANSACTIONS_SUB_TABS}
+        <FinanceTransactionsWorkspace
+          key={`transactions-unified-${currentDiscordId}`}
+          onNavigateSection={handleSelectSection}
+          externalTransferRequest={pendingTransferRequest}
+          onConsumeExternalTransfer={() => setPendingTransferRequest(null)}
         />
       )}
 
       {activeSection === 'payments' && (
-        <FinancialManagementWorkspace
-          key={`payments-${currentDiscordId}`}
-          onNavigateTab={onNavigateTab}
-          initialSubTab={sectionSubTabOverrides.payments || 'deposits'}
-          allowedSubTabs={PAYMENTS_SUB_TABS}
-        />
+        <FinancePaymentsWorkspace key={`payments-unified-${currentDiscordId}`} />
       )}
 
       {activeSection === 'advanced' && (

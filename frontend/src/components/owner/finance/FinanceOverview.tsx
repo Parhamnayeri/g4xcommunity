@@ -21,6 +21,7 @@ interface FinanceOverviewProps {
   onRefresh: () => void;
   onNavigateSection: (section: FinanceCenterSection, initialSubTab?: FinancialSubTab) => void;
   onOpenAccountModal?: (req: AccountsModalRequest) => void;
+  onOpenTransferModal?: () => void;
 }
 
 export const FinanceOverview: React.FC<FinanceOverviewProps> = ({
@@ -30,6 +31,7 @@ export const FinanceOverview: React.FC<FinanceOverviewProps> = ({
   onRefresh,
   onNavigateSection,
   onOpenAccountModal,
+  onOpenTransferModal,
 }) => {
   if (loading && !overview) {
     return (
@@ -128,6 +130,7 @@ export const FinanceOverview: React.FC<FinanceOverviewProps> = ({
       <FinanceQuickActions
         onNavigateSection={onNavigateSection}
         onOpenAccountModal={onOpenAccountModal}
+        onOpenTransferModal={onOpenTransferModal}
       />
 
       {/* Pending Operations & Alerts */}

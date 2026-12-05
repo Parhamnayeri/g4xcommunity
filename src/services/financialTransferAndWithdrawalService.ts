@@ -12,7 +12,7 @@
 import * as crypto from 'crypto';
 import prisma from '../database/db';
 import { Prisma } from '@prisma/client';
-import { formatFinancialAmount } from './financialAccountService';
+import { formatFinancialAmount, insertFinancialTransactionSafe } from './financialAccountService';
 
 export type TransferType = 'SAME_CURRENCY' | 'CURRENCY_CONVERSION';
 
@@ -401,6 +401,8 @@ export async function listExchangeRates(params?: {
  * Execute an internal transfer (same currency or currency conversion).
  * Enforces balanced double-entry ledger records and strict atomicity.
  */
+const CLEARING_ACCOUNT_REFS = new Set(['clearing_adjustment_usd', 'clearing_adjustment_irr']);
+
 export async function executeInternalTransfer(
   input: ExecuteInternalTransferInput
 ): Promise<SerializedInternalTransfer> {
@@ -408,16 +410,25 @@ export async function executeInternalTransfer(
     throw new Error('VALIDATION_ERROR: Source and Destination accounts cannot be the same');
   }
 
-  const rawSourceAmount =
-    typeof input.sourceAmount === 'bigint' ? input.sourceAmount : BigInt(Math.floor(Number(input.sourceAmount)));
+  const numSrc = typeof input.sourceAmount === 'bigint' ? Number(input.sourceAmount) : Number(input.sourceAmount);
+  if (typeof input.sourceAmount !== 'bigint' && (!Number.isFinite(numSrc) || !Number.isInteger(numSrc) || numSrc <= 0)) {
+    throw new Error('VALIDATION_ERROR: Source amount must be a positive integer greater than zero');
+  }
+  const rawSourceAmount = typeof input.sourceAmount === 'bigint' ? input.sourceAmount : BigInt(numSrc);
   if (rawSourceAmount <= BigInt(0)) {
     throw new Error('VALIDATION_ERROR: Source amount must be a positive integer greater than zero');
   }
 
-  const rawFeeAmount = input.feeAmount
+  const rawFeeAmount = input.feeAmount !== undefined && input.feeAmount !== null
     ? typeof input.feeAmount === 'bigint'
       ? input.feeAmount
-      : BigInt(Math.floor(Number(input.feeAmount)))
+      : (() => {
+          const nf = Number(input.feeAmount);
+          if (!Number.isFinite(nf) || !Number.isInteger(nf) || nf < 0) {
+            throw new Error('VALIDATION_ERROR: Transfer fee must be a non-negative integer');
+          }
+          return BigInt(nf);
+        })()
     : BigInt(0);
 
   if (rawFeeAmount < BigInt(0)) {
@@ -430,7 +441,17 @@ export async function executeInternalTransfer(
 
   const idempotencyKey = input.idempotencyKey?.trim() || `trf_${crypto.randomUUID()}`;
 
-  // Idempotency check
+  // Fetch accounts (by id or accountRef)
+  const [sourceAcc, destAcc] = await Promise.all([
+    prisma.financialAccount.findFirst({
+      where: { OR: [{ id: input.sourceAccountId }, { accountRef: input.sourceAccountId }] },
+    }),
+    prisma.financialAccount.findFirst({
+      where: { OR: [{ id: input.destinationAccountId }, { accountRef: input.destinationAccountId }] },
+    }),
+  ]);
+
+  // Idempotency check with strict payload-conflict rejection
   const existingTransfer = await prisma.internalTransfer.findUnique({
     where: { idempotencyKey },
     include: {
@@ -441,17 +462,31 @@ export async function executeInternalTransfer(
   });
 
   if (existingTransfer) {
+    const resolvedSrcId = sourceAcc?.id || input.sourceAccountId;
+    const resolvedDstId = destAcc?.id || input.destinationAccountId;
+    if (
+      existingTransfer.sourceAccountId !== resolvedSrcId ||
+      existingTransfer.destinationAccountId !== resolvedDstId ||
+      existingTransfer.sourceAmount !== rawSourceAmount ||
+      existingTransfer.feeAmount !== rawFeeAmount
+    ) {
+      throw new Error(
+        `CONFLICT_ERROR: Idempotency key '${idempotencyKey}' was already used with different accounts, amount, or fee`
+      );
+    }
     return serializeInternalTransfer(existingTransfer);
   }
 
-  // Fetch accounts
-  const [sourceAcc, destAcc] = await Promise.all([
-    prisma.financialAccount.findUnique({ where: { id: input.sourceAccountId } }),
-    prisma.financialAccount.findUnique({ where: { id: input.destinationAccountId } }),
-  ]);
-
   if (!sourceAcc) throw new Error(`NOT_FOUND: Source financial account '${input.sourceAccountId}' not found`);
   if (!destAcc) throw new Error(`NOT_FOUND: Destination financial account '${input.destinationAccountId}' not found`);
+
+  if (sourceAcc.id === destAcc.id) {
+    throw new Error('VALIDATION_ERROR: Source and Destination accounts cannot be the same');
+  }
+
+  if (CLEARING_ACCOUNT_REFS.has(sourceAcc.accountRef) || CLEARING_ACCOUNT_REFS.has(destAcc.accountRef)) {
+    throw new Error('VALIDATION_ERROR: Technical clearing accounts cannot participate in internal transfers');
+  }
 
   if (sourceAcc.status !== 'ACTIVE') {
     throw new Error(`ACCOUNT_INACTIVE: Source account '${sourceAcc.name}' is ${sourceAcc.status}`);
@@ -480,21 +515,18 @@ export async function executeInternalTransfer(
     destinationAmount = netSourceAmount;
     appliedRate = 1.0;
   } else {
-    // Currency conversion
     appliedRate = input.exchangeRate
       ? Number(input.exchangeRate)
       : await getActiveExchangeRate(sourceAcc.currency, destAcc.currency);
 
-    if (isNaN(appliedRate) || appliedRate <= 0) {
+    if (!Number.isFinite(appliedRate) || appliedRate <= 0) {
       throw new Error('INVALID_EXCHANGE_RATE: Effective exchange rate must be greater than zero');
     }
 
     if (sourceAcc.currency === 'USD' && destAcc.currency === 'IRR') {
-      // USD cents -> Tomans: (cents / 100) * rate
       const dollars = Number(netSourceAmount) / 100;
       destinationAmount = BigInt(Math.round(dollars * appliedRate));
     } else if (sourceAcc.currency === 'IRR' && destAcc.currency === 'USD') {
-      // Tomans -> USD cents: (tomans / rate) * 100
       const tomans = Number(netSourceAmount);
       destinationAmount = BigInt(Math.round((tomans / appliedRate) * 100));
     } else {
@@ -506,46 +538,49 @@ export async function executeInternalTransfer(
     throw new Error('VALIDATION_ERROR: Resulting destination amount must be greater than zero');
   }
 
-  // Atomic database execution
+  // Atomic database execution with conditional row-level debit
   const result = await prisma.$transaction(async (tx) => {
-    // Lock and re-read source account
     const freshSource = await tx.financialAccount.findUniqueOrThrow({
       where: { id: sourceAcc.id },
     });
-
-    if (freshSource.availableBalance < rawSourceAmount) {
-      throw new Error('INSUFFICIENT_FUNDS: Concurrently decreased available balance');
-    }
-
     const freshDest = await tx.financialAccount.findUniqueOrThrow({
       where: { id: destAcc.id },
     });
 
-    // 1. Debit Source Account
     const sourceBalBefore = freshSource.currentBalance;
-    const sourceBalAfter = freshSource.currentBalance - rawSourceAmount;
-    const sourceAvailAfter = freshSource.availableBalance - rawSourceAmount;
-
-    await tx.financialAccount.update({
-      where: { id: sourceAcc.id },
-      data: {
-        currentBalance: sourceBalAfter,
-        availableBalance: sourceAvailAfter,
-      },
-    });
-
-    // 2. Credit Destination Account
     const destBalBefore = freshDest.currentBalance;
-    const destBalAfter = freshDest.currentBalance + destinationAmount;
-    const destAvailAfter = freshDest.availableBalance + destinationAmount;
 
-    await tx.financialAccount.update({
-      where: { id: destAcc.id },
+    const srcUpdated = await tx.financialAccount.updateMany({
+      where: {
+        id: sourceAcc.id,
+        status: 'ACTIVE',
+        availableBalance: { gte: rawSourceAmount },
+      },
       data: {
-        currentBalance: destBalAfter,
-        availableBalance: destAvailAfter,
+        currentBalance: { decrement: rawSourceAmount },
+        availableBalance: { decrement: rawSourceAmount },
       },
     });
+    if (srcUpdated.count === 0) {
+      throw new Error('INSUFFICIENT_FUNDS: Concurrently decreased available balance or inactive source account');
+    }
+
+    const dstUpdated = await tx.financialAccount.updateMany({
+      where: {
+        id: destAcc.id,
+        status: 'ACTIVE',
+      },
+      data: {
+        currentBalance: { increment: destinationAmount },
+        availableBalance: { increment: destinationAmount },
+      },
+    });
+    if (dstUpdated.count === 0) {
+      throw new Error('ACCOUNT_INACTIVE: Destination account became inactive concurrently');
+    }
+
+    const sourceBalAfter = sourceBalBefore - rawSourceAmount;
+    const destBalAfter = destBalBefore + destinationAmount;
 
     // 3. Create InternalTransfer Record
     const transferRef = `TRF-${Date.now().toString(36).toUpperCase()}-${crypto.randomBytes(3).toString('hex').toUpperCase()}`;
@@ -574,24 +609,21 @@ export async function executeInternalTransfer(
       },
     });
 
-    // 4. Create Balanced Financial Transactions & Ledger Entries
+    // 4. Create Balanced Financial Transactions & Ledger Entries (safe against drifted SQLite columns)
     const txSourceRef = `FTX-TRF-OUT-${newTransfer.transferRef}`;
     const txDestRef = `FTX-TRF-IN-${newTransfer.transferRef}`;
 
-    // Source Outflow Transaction & Ledger Entry
-    const srcTx = await tx.financialTransaction.create({
-      data: {
-        transactionRef: txSourceRef,
-        idempotencyKey: `idem_out_${idempotencyKey}`,
-        accountId: sourceAcc.id,
-        type: 'INTERNAL_TRANSFER',
-        direction: 'DEBIT',
-        amount: rawSourceAmount,
-        currency: sourceAcc.currency,
-        reason: `Transfer to ${destAcc.name}${input.description ? `: ${input.description}` : ''}`,
-        status: 'COMPLETED',
-        adminId: input.adminId,
-      },
+    const srcTx = await insertFinancialTransactionSafe(tx, {
+      transactionRef: txSourceRef,
+      idempotencyKey: `idem_out_${idempotencyKey}`,
+      accountId: sourceAcc.id,
+      type: 'INTERNAL_TRANSFER',
+      direction: 'DEBIT',
+      amount: rawSourceAmount,
+      currency: sourceAcc.currency,
+      reason: `Transfer to ${destAcc.name}${input.description ? `: ${input.description}` : ''}`,
+      status: 'COMPLETED',
+      adminId: input.adminId,
     });
 
     await tx.financialLedgerEntry.create({
@@ -608,20 +640,17 @@ export async function executeInternalTransfer(
       },
     });
 
-    // Destination Inflow Transaction & Ledger Entry
-    const dstTx = await tx.financialTransaction.create({
-      data: {
-        transactionRef: txDestRef,
-        idempotencyKey: `idem_in_${idempotencyKey}`,
-        accountId: destAcc.id,
-        type: 'INTERNAL_TRANSFER',
-        direction: 'CREDIT',
-        amount: destinationAmount,
-        currency: destAcc.currency,
-        reason: `Transfer from ${sourceAcc.name}${input.description ? `: ${input.description}` : ''}`,
-        status: 'COMPLETED',
-        adminId: input.adminId,
-      },
+    const dstTx = await insertFinancialTransactionSafe(tx, {
+      transactionRef: txDestRef,
+      idempotencyKey: `idem_in_${idempotencyKey}`,
+      accountId: destAcc.id,
+      type: 'INTERNAL_TRANSFER',
+      direction: 'CREDIT',
+      amount: destinationAmount,
+      currency: destAcc.currency,
+      reason: `Transfer from ${sourceAcc.name}${input.description ? `: ${input.description}` : ''}`,
+      status: 'COMPLETED',
+      adminId: input.adminId,
     });
 
     await tx.financialLedgerEntry.create({
@@ -926,19 +955,17 @@ export async function completePlatformWithdrawal(
 
     // Create immutable financial transaction & ledger entry
     const txRef = `FTX-WDR-${wdr.withdrawalRef}`;
-    const finTx = await tx.financialTransaction.create({
-      data: {
-        transactionRef: txRef,
-        idempotencyKey: `idem_wdr_fin_${wdr.idempotencyKey}`,
-        accountId: sourceAcc.id,
-        type: 'WITHDRAWAL',
-        direction: 'DEBIT',
-        amount: wdr.amount,
-        currency: wdr.currency,
-        reason: `Withdrawal ${wdr.withdrawalRef} completed${input.referenceNumber ? ` (Ref: ${input.referenceNumber})` : ''}`,
-        status: 'COMPLETED',
-        adminId: input.processedBy,
-      },
+    const finTx = await insertFinancialTransactionSafe(tx, {
+      transactionRef: txRef,
+      idempotencyKey: `idem_wdr_fin_${wdr.idempotencyKey}`,
+      accountId: sourceAcc.id,
+      type: 'WITHDRAWAL',
+      direction: 'DEBIT',
+      amount: wdr.amount,
+      currency: wdr.currency,
+      reason: `Withdrawal ${wdr.withdrawalRef} completed${input.referenceNumber ? ` (Ref: ${input.referenceNumber})` : ''}`,
+      status: 'COMPLETED',
+      adminId: input.processedBy,
     });
 
     await tx.financialLedgerEntry.create({

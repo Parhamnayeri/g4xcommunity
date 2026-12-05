@@ -646,7 +646,7 @@ const CLEARING_ACCOUNT_REFS = new Set([
   'clearing_adjustment_irr',
 ]);
 
-const FINANCIAL_TX_SAFE_SELECT = {
+export const FINANCIAL_TX_SAFE_SELECT = {
   id: true,
   transactionRef: true,
   idempotencyKey: true,
@@ -667,7 +667,7 @@ const FINANCIAL_TX_SAFE_SELECT = {
   admin: { select: { username: true } },
 } as const;
 
-async function insertFinancialTransactionSafe(
+export async function insertFinancialTransactionSafe(
   tx: Prisma.TransactionClient,
   data: {
     transactionRef: string;

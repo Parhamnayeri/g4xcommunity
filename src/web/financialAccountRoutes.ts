@@ -436,7 +436,7 @@ financialAccountRouter.post(
         return;
       }
       const numAmount = Number(sourceAmount);
-      if (isNaN(numAmount) || numAmount <= 0) {
+      if (!Number.isFinite(numAmount) || !Number.isInteger(numAmount) || numAmount <= 0) {
         res.status(400).json({ success: false, error: 'VALIDATION_ERROR', message: 'sourceAmount must be a positive integer greater than zero' });
         return;
       }
@@ -444,8 +444,8 @@ financialAccountRouter.post(
       const transfer = await executeInternalTransfer({
         sourceAccountId: String(sourceAccountId),
         destinationAccountId: String(destinationAccountId),
-        sourceAmount: Math.floor(numAmount),
-        feeAmount: feeAmount !== undefined ? Math.floor(Number(feeAmount)) : 0,
+        sourceAmount: numAmount,
+        feeAmount: feeAmount !== undefined ? Number(feeAmount) : 0,
         exchangeRate: exchangeRate !== undefined ? Number(exchangeRate) : undefined,
         description: description ? String(description).trim() : undefined,
         attachmentUrl: attachmentUrl ? String(attachmentUrl).trim() : undefined,
@@ -460,15 +460,16 @@ financialAccountRouter.post(
       });
     } catch (err: any) {
       console.error('[FinancialTransfers] Transfer failed:', err);
+      const isConflict = err.message?.includes('CONFLICT_ERROR');
       const isNotFound = err.message?.includes('NOT_FOUND');
       const isInsufficient = err.message?.includes('INSUFFICIENT_FUNDS');
-      const isValidation = err.message?.includes('VALIDATION_ERROR') || err.message?.includes('ACCOUNT_INACTIVE');
+      const isValidation = err.message?.includes('VALIDATION_ERROR') || err.message?.includes('ACCOUNT_INACTIVE') || err.message?.includes('INVALID_EXCHANGE_RATE');
 
-      const statusCode = isNotFound ? 404 : isInsufficient ? 422 : isValidation ? 400 : 500;
+      const statusCode = isConflict ? 409 : isNotFound ? 404 : isInsufficient ? 422 : isValidation ? 400 : 500;
 
       res.status(statusCode).json({
         success: false,
-        error: isInsufficient ? 'INSUFFICIENT_FUNDS' : isNotFound ? 'ACCOUNT_NOT_FOUND' : 'TRANSFER_FAILED',
+        error: isConflict ? 'IDEMPOTENCY_CONFLICT' : isInsufficient ? 'INSUFFICIENT_FUNDS' : isNotFound ? 'ACCOUNT_NOT_FOUND' : 'TRANSFER_FAILED',
         message: err.message || 'Failed to execute internal transfer',
       });
     }
@@ -507,6 +508,12 @@ financialAccountRouter.get(
   }
 );
 
+function escapeCsvFormulaCell(value: unknown): string {
+  const str = String(value ?? '');
+  const safe = /^[=+\-@\t\r]/.test(str) ? `'${str}` : str;
+  return `"${safe.replace(/"/g, '""')}"`;
+}
+
 financialAccountRouter.get(
   ['/admin/financial-accounts/transfers/export-csv', '/api/admin/financial-accounts/transfers/export-csv'],
   requireAuth,
@@ -533,25 +540,26 @@ financialAccountRouter.get(
       ];
 
       const rows = transfers.map((t) => [
-        `"${t.transferRef}"`,
-        `"${t.sourceAccountName || t.sourceAccountId}"`,
+        escapeCsvFormulaCell(t.transferRef),
+        escapeCsvFormulaCell(t.sourceAccountName || t.sourceAccountId),
         t.sourceAmount,
-        `"${t.sourceCurrency}"`,
-        `"${t.destinationAccountName || t.destinationAccountId}"`,
+        escapeCsvFormulaCell(t.sourceCurrency),
+        escapeCsvFormulaCell(t.destinationAccountName || t.destinationAccountId),
         t.destinationAmount,
-        `"${t.destinationCurrency}"`,
+        escapeCsvFormulaCell(t.destinationCurrency),
         t.exchangeRate || 1.0,
         t.feeAmount,
-        `"${t.transferType}"`,
-        `"${t.status}"`,
-        `"${t.createdAt}"`,
-        `"${t.adminUsername || t.adminId || ''}"`,
-        `"${(t.description || '').replace(/"/g, '""')}"`,
+        escapeCsvFormulaCell(t.transferType),
+        escapeCsvFormulaCell(t.status),
+        escapeCsvFormulaCell(t.createdAt),
+        escapeCsvFormulaCell(t.adminUsername || t.adminId || ''),
+        escapeCsvFormulaCell(t.description || ''),
       ]);
 
       const csvContent = [headers.join(','), ...rows.map((r) => r.join(','))].join('\r\n');
 
       res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+      res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, private');
       res.setHeader('Content-Disposition', `attachment; filename="g4x-transfers-${Date.now()}.csv"`);
       res.send(csvContent);
     } catch (err: any) {

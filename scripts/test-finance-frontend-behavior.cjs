@@ -208,6 +208,62 @@ require.cache[ownerAccountsPath] = {
   },
 };
 
+const ownerTxPath = require.resolve(
+  path.join(process.cwd(), 'frontend', 'src', 'services', 'ownerFinanceTransactions.ts')
+);
+require.cache[ownerTxPath] = {
+  id: ownerTxPath,
+  filename: ownerTxPath,
+  loaded: true,
+  exports: {
+    fetchOwnerTransactions: async () => ({
+      success: true,
+      transactions: [],
+      summary: {
+        externalMoneyInByCurrency: {},
+        externalMoneyOutByCurrency: {},
+        internalTransferVolumeByCurrency: {},
+        currencyExchangeSourceVolumeByCurrency: {},
+        pendingCount: 0,
+        totalMatchedCount: 0,
+      },
+      pagination: { page: 1, limit: 20, total: 0, totalPages: 1 },
+    }),
+    fetchOwnerPaymentsSummary: async () => ({
+      success: true,
+      summary: {
+        pendingDepositReviewsCount: 0,
+        pendingBoosterWithdrawalsCount: 0,
+        pendingBoosterWithdrawalsUsdCents: 0,
+        pendingPlatformWithdrawalsCount: 0,
+        processingPaymentsCount: 0,
+        recentCompletedPaymentsCount: 0,
+      },
+    }),
+    getOwnerTransactionsCsvUrl: () => '/api/owner/finance-center/transactions/export-csv',
+  },
+};
+
+for (const rel of [
+  'AdminDepositInvoicesSection.tsx',
+  'WithdrawalQueueWorkspace.tsx',
+  'PlatformWithdrawalsSection.tsx',
+  'UserBoosterWalletControlsSection.tsx',
+]) {
+  const p = require.resolve(
+    path.join(process.cwd(), 'frontend', 'src', 'components', 'admin', rel)
+  );
+  const compName = rel.replace('.tsx', '');
+  require.cache[p] = {
+    id: p,
+    filename: p,
+    loaded: true,
+    exports: {
+      [compName]: () => React.createElement('div', null, `MOCK_${compName}`),
+    },
+  };
+}
+
 const fmwPath = require.resolve(
   path.join(process.cwd(), 'frontend', 'src', 'components', 'admin', 'FinancialManagementWorkspace.tsx')
 );
@@ -298,7 +354,10 @@ async function run() {
   // 3. Direct section navigation across all 5 sections + invalid fallback
   await mount('/owner?tab=finance&section=payments');
   txt = collectText(renderer.toJSON());
-  assert.ok(txt.includes('SCOPED_FMW initial=deposits allowed=deposits,withdrawals'));
+  assert.ok(
+    txt.includes('User Deposits') && txt.includes('Booster Withdrawals'),
+    'Payments section should render unified FinancePaymentsWorkspace subsections'
+  );
 
   await mount('/owner?tab=finance&section=advanced');
   txt = collectText(renderer.toJSON());
