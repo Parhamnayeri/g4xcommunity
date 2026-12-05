@@ -36,8 +36,7 @@ import {
 } from '../components/admin/NativeAdminModules';
 import { DepositQueueWorkspace } from '../components/admin/DepositQueueWorkspace';
 import { RulesManagementWorkspace } from '../components/admin/RulesManagementWorkspace';
-import { FinancialManagementWorkspace } from '../components/admin/FinancialManagementWorkspace';
-import { AdminFinanceOverviewWorkspace } from '../components/admin/AdminFinanceOverviewWorkspace';
+import { OwnerFinanceCenter } from '../components/owner/finance/OwnerFinanceCenter';
 import { ExchangeManagementWorkspace } from '../components/owner/ExchangeManagementWorkspace';
 
 export type OwnerTab =
@@ -100,9 +99,6 @@ export const OwnerPage: React.FC<{ defaultTab?: OwnerTab }> = ({ defaultTab = 'o
     setActiveTab(newTab);
     setSearchParams({ tab: newTab });
   };
-
-  // Sub-view toggle for Finance & Treasury tab
-  const [financeView, setFinanceView] = useState<'accounts' | 'solvency'>('accounts');
 
   // Overview state
   const [overview, setOverview] = useState<OwnerOverviewResponse | null>(null);
@@ -610,32 +606,7 @@ export const OwnerPage: React.FC<{ defaultTab?: OwnerTab }> = ({ defaultTab = 'o
       {/* TAB: UNIFIED FINANCE & TREASURY MANAGEMENT (OWNER ONLY)                       */}
       {/* ───────────────────────────────────────────────────────────────────────────── */}
       {activeTab === 'finance' && isOwner && (
-        <div style={{ display: 'flex', flexDirection: 'column', gap: '1rem' }}>
-          <div style={{ display: 'flex', gap: '0.5rem', alignItems: 'center' }}>
-            <button
-              type="button"
-              className={`btn btn-xs ${financeView === 'accounts' ? 'btn-cta' : 'btn-secondary'}`}
-              onClick={() => setFinanceView('accounts')}
-              style={financeView === 'accounts' ? { background: '#8B5CF6', color: '#fff', border: '1px solid #7C3AED' } : {}}
-            >
-              🏛️ Financial Accounts &amp; Treasury
-            </button>
-            <button
-              type="button"
-              className={`btn btn-xs ${financeView === 'solvency' ? 'btn-cta' : 'btn-secondary'}`}
-              onClick={() => setFinanceView('solvency')}
-              style={financeView === 'solvency' ? { background: '#8B5CF6', color: '#fff', border: '1px solid #7C3AED' } : {}}
-            >
-              📊 Multi-Platform Solvency &amp; Liquidity
-            </button>
-          </div>
-
-          {financeView === 'accounts' ? (
-            <FinancialManagementWorkspace onNavigateTab={(t) => handleTabChange(t as OwnerTab)} />
-          ) : (
-            <AdminFinanceOverviewWorkspace onNavigateTab={(t) => handleTabChange(t as OwnerTab)} />
-          )}
-        </div>
+        <OwnerFinanceCenter onNavigateTab={(t) => handleTabChange(t as OwnerTab)} />
       )}
 
       {/* ───────────────────────────────────────────────────────────────────────────── */}

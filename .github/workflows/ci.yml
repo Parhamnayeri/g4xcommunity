@@ -139,6 +139,9 @@ jobs:
       - name: Run Exchange frontend behavioral & navigation suite
         run: npm run test:exchange:frontend
 
+      - name: Run Owner Finance Center foundation suite
+        run: npm run test:finance:foundation
+
       - name: Run Discord command registry suite
         run: npm run test:discord-commands
 

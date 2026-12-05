@@ -43,29 +43,52 @@ function formatFinancialAmount(amount: number | string, currency: string = 'USD'
   return `${num.toLocaleString()} ${currency}`;
 }
 
+export type FinancialSubTab =
+  | 'wallets'
+  | 'deposits'
+  | 'platform'
+  | 'snapshots'
+  | 'analytics'
+  | 'automated'
+  | 'reports'
+  | 'transfers'
+  | 'withdrawals'
+  | 'ledger'
+  | 'reconciliation'
+  | 'audit'
+  | 'toman'
+  | 'accounts'
+  | 'adjustments';
+
 interface Props {
   onNavigateTab?: (tab: string) => void;
+  initialSubTab?: FinancialSubTab;
+  allowedSubTabs?: FinancialSubTab[];
+  hidePrimaryTabBar?: boolean;
 }
 
-export const FinancialManagementWorkspace: React.FC<Props> = ({ onNavigateTab: _onNavigateTab }) => {
+export const FinancialManagementWorkspace: React.FC<Props> = ({
+  onNavigateTab: _onNavigateTab,
+  initialSubTab,
+  allowedSubTabs,
+  hidePrimaryTabBar = false,
+}) => {
+  const resolvedDefaultSubTab: FinancialSubTab =
+    initialSubTab && (!allowedSubTabs || allowedSubTabs.includes(initialSubTab))
+      ? initialSubTab
+      : allowedSubTabs && allowedSubTabs.length > 0
+      ? allowedSubTabs[0]
+      : 'wallets';
+
   // Navigation Sub-tab
-  const [subTab, setSubTab] = useState<
-    | 'wallets'
-    | 'deposits'
-    | 'platform'
-    | 'snapshots'
-    | 'analytics'
-    | 'automated'
-    | 'reports'
-    | 'transfers'
-    | 'withdrawals'
-    | 'ledger'
-    | 'reconciliation'
-    | 'audit'
-    | 'toman'
-    | 'accounts'
-    | 'adjustments'
-  >('wallets');
+  const [subTab, setSubTab] = useState<FinancialSubTab>(resolvedDefaultSubTab);
+  useEffect(() => {
+    if (initialSubTab && (!allowedSubTabs || allowedSubTabs.includes(initialSubTab))) {
+      setSubTab(initialSubTab);
+    } else if (allowedSubTabs && allowedSubTabs.length > 0 && !allowedSubTabs.includes(subTab)) {
+      setSubTab(allowedSubTabs[0]);
+    }
+  }, [initialSubTab, allowedSubTabs]);
   const [userRole, setUserRole] = useState<UserFinancialRoleInfo | null>(null);
 
   // Loading states
@@ -528,6 +551,7 @@ export const FinancialManagementWorkspace: React.FC<Props> = ({ onNavigateTab: _
       )}
 
       {/* Sub-Tabs Navigation */}
+      {!hidePrimaryTabBar && (
       <div
         style={{
           display: 'flex',
@@ -553,11 +577,13 @@ export const FinancialManagementWorkspace: React.FC<Props> = ({ onNavigateTab: _
           { key: 'toman', label: 'Local Currency (Toman)', icon: '🇮🇷', count: tomanBankAccounts.length + tomanCashAccounts.length },
           { key: 'accounts', label: 'All Accounts & Management', icon: '🏛️', count: allAccounts.length },
           { key: 'adjustments', label: 'Manual Adjustments', icon: '📝' },
-        ].map((t) => (
+        ]
+          .filter((t) => !allowedSubTabs || allowedSubTabs.includes(t.key as FinancialSubTab))
+          .map((t) => (
           <button
             key={t.key}
             type="button"
-            onClick={() => setSubTab(t.key as any)}
+            onClick={() => setSubTab(t.key as FinancialSubTab)}
             style={{
               padding: '0.55rem 1.15rem',
               borderRadius: '8px',
@@ -592,6 +618,7 @@ export const FinancialManagementWorkspace: React.FC<Props> = ({ onNavigateTab: _
           </button>
         ))}
       </div>
+      )}
 
       {/* ───────────────────────────────────────────────────────────────────────────── */}
       {/* SUB-TAB 0: USER & BOOSTER WALLET CONTROLS                                     */}

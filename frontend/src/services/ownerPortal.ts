@@ -14,9 +14,14 @@ import {
   OwnerBackupsResponse,
 } from '../types/ownerPortal';
 import { AdminFinanceOverviewResponse } from '../types/adminPortal';
+import { OwnerFinanceCenterOverviewResponse } from '../types/financeCenter';
 
 export async function fetchOwnerOverview(): Promise<OwnerOverviewResponse> {
   return apiRequest<OwnerOverviewResponse>('/api/owner/overview');
+}
+
+export async function fetchOwnerFinanceCenterOverview(): Promise<OwnerFinanceCenterOverviewResponse> {
+  return apiRequest<OwnerFinanceCenterOverviewResponse>('/api/owner/finance-center/overview');
 }
 
 export async function fetchOwnerFeatureGates(): Promise<{

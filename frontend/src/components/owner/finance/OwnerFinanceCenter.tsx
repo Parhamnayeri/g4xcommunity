@@ -1,0 +1,263 @@
+/**
+ * frontend/src/components/owner/finance/OwnerFinanceCenter.tsx
+ *
+ * Root Finance Center container for `/owner?tab=finance` (TASK-004.1).
+ * Manages the 5 primary URL-synced sections (`overview`, `accounts`,
+ * `transactions`, `payments`, `advanced`), strict identity-scoped state
+ * isolation, and scoped adapters preserving all existing workflows.
+ */
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { useSearchParams } from 'react-router-dom';
+import { useAuth } from '../../../hooks/useAuth';
+import { fetchOwnerFinanceCenterOverview } from '../../../services/ownerPortal';
+import {
+  FinanceCenterSection,
+  OwnerFinanceCenterOverviewResponse,
+} from '../../../types/financeCenter';
+import {
+  FinanceRequestTracker,
+  IdentityScopedFinanceState,
+  resolveFinanceSection,
+  resolveIdentityScopedFinanceState,
+} from '../../../utils/financeCenterStateGuard';
+import {
+  FinancialManagementWorkspace,
+  FinancialSubTab,
+} from '../../admin/FinancialManagementWorkspace';
+import { AdminFinanceOverviewWorkspace } from '../../admin/AdminFinanceOverviewWorkspace';
+import { FinanceCenterNavigation } from './FinanceCenterNavigation';
+import { FinanceOverview } from './FinanceOverview';
+
+const ACCOUNTS_SUB_TABS: FinancialSubTab[] = ['accounts', 'toman', 'platform', 'wallets'];
+const TRANSACTIONS_SUB_TABS: FinancialSubTab[] = ['transfers', 'adjustments'];
+const PAYMENTS_SUB_TABS: FinancialSubTab[] = ['deposits', 'withdrawals'];
+const ADVANCED_SUB_TABS: FinancialSubTab[] = [
+  'ledger',
+  'reconciliation',
+  'reports',
+  'snapshots',
+  'analytics',
+  'automated',
+  'audit',
+];
+
+interface OwnerFinanceCenterProps {
+  onNavigateTab?: (tab: string) => void;
+}
+
+export const OwnerFinanceCenter: React.FC<OwnerFinanceCenterProps> = ({ onNavigateTab }) => {
+  const { user, hasRole } = useAuth();
+  const isOwner = hasRole('owner');
+  const currentDiscordId = user?.discordId || null;
+
+  const [searchParams, setSearchParams] = useSearchParams();
+  const activeSection = resolveFinanceSection(searchParams.get('section'));
+
+  const [accountsMode, setAccountsMode] = useState<'operational' | 'solvency'>('operational');
+  const [sectionSubTabOverrides, setSectionSubTabOverrides] = useState<
+    Partial<Record<FinanceCenterSection, FinancialSubTab>>
+  >({});
+
+  const [scopedOverview, setScopedOverview] =
+    useState<IdentityScopedFinanceState<OwnerFinanceCenterOverviewResponse> | null>(null);
+  const [loadingOverview, setLoadingOverview] = useState<boolean>(false);
+  const [overviewError, setOverviewError] = useState<string | null>(null);
+
+  const requestTrackerRef = useRef<FinanceRequestTracker>(new FinanceRequestTracker());
+
+  // Pre-effect identity & role guard: never render previous-owner data after switch/logout/revocation
+  const visibleOverview = resolveIdentityScopedFinanceState(
+    scopedOverview,
+    currentDiscordId,
+    isOwner
+  );
+
+  const loadOverview = useCallback(async () => {
+    if (!isOwner || !currentDiscordId) {
+      requestTrackerRef.current.invalidateAll();
+      setScopedOverview(null);
+      setOverviewError(null);
+      setLoadingOverview(false);
+      return;
+    }
+
+    const gen = requestTrackerRef.current.begin('overview');
+    setLoadingOverview(true);
+    setOverviewError(null);
+
+    try {
+      const data = await fetchOwnerFinanceCenterOverview();
+      if (!requestTrackerRef.current.isCurrent('overview', gen)) {
+        return;
+      }
+      setScopedOverview({ ownerDiscordId: currentDiscordId, data });
+    } catch (err: any) {
+      if (!requestTrackerRef.current.isCurrent('overview', gen)) {
+        return;
+      }
+      setScopedOverview(null);
+      setOverviewError(err?.message || 'Failed to load Owner Finance Center overview');
+    } finally {
+      if (requestTrackerRef.current.isCurrent('overview', gen)) {
+        setLoadingOverview(false);
+      }
+    }
+  }, [isOwner, currentDiscordId]);
+
+  useEffect(() => {
+    if (!isOwner || !currentDiscordId) {
+      requestTrackerRef.current.invalidateAll();
+      setScopedOverview(null);
+      setOverviewError(null);
+      setLoadingOverview(false);
+      return;
+    }
+    if (activeSection === 'overview') {
+      void loadOverview();
+    }
+  }, [isOwner, currentDiscordId, activeSection, loadOverview]);
+
+  const handleSelectSection = useCallback(
+    (section: FinanceCenterSection, initialSubTab?: FinancialSubTab) => {
+      if (initialSubTab) {
+        setSectionSubTabOverrides((prev) => ({ ...prev, [section]: initialSubTab }));
+      }
+      if (section === 'accounts') {
+        setAccountsMode('operational');
+      }
+      const next = new URLSearchParams(searchParams);
+      next.set('tab', 'finance');
+      next.set('section', section);
+      setSearchParams(next);
+    },
+    [searchParams, setSearchParams]
+  );
+
+  if (!isOwner || !currentDiscordId) {
+    return (
+      <div
+        role="alert"
+        style={{
+          padding: '1.25rem',
+          borderRadius: '10px',
+          backgroundColor: 'rgba(127, 29, 29, 0.25)',
+          border: '1px solid rgba(248, 113, 113, 0.45)',
+          color: '#FECACA',
+        }}
+      >
+        Owner authorization is required to access the Finance Center.
+      </div>
+    );
+  }
+
+  return (
+    <div style={{ display: 'flex', flexDirection: 'column', gap: '1rem' }}>
+      <FinanceCenterNavigation
+        activeSection={activeSection}
+        onSelectSection={(sec) => handleSelectSection(sec)}
+      />
+
+      {activeSection === 'overview' && (
+        <FinanceOverview
+          overview={visibleOverview}
+          loading={loadingOverview}
+          error={overviewError}
+          onRefresh={() => void loadOverview()}
+          onNavigateSection={handleSelectSection}
+        />
+      )}
+
+      {activeSection === 'accounts' && (
+        <div style={{ display: 'flex', flexDirection: 'column', gap: '0.85rem' }}>
+          <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
+            <button
+              type="button"
+              onClick={() => setAccountsMode('operational')}
+              style={{
+                padding: '0.45rem 0.9rem',
+                borderRadius: '8px',
+                border:
+                  accountsMode === 'operational'
+                    ? '1px solid #8B5CF6'
+                    : '1px solid var(--border-subtle)',
+                backgroundColor:
+                  accountsMode === 'operational'
+                    ? 'rgba(139, 92, 246, 0.16)'
+                    : 'rgba(15, 23, 42, 0.45)',
+                color: accountsMode === 'operational' ? '#E9D5FF' : 'var(--text-muted)',
+                fontWeight: 700,
+                fontSize: '0.82rem',
+                cursor: 'pointer',
+              }}
+            >
+              Operational Accounts &amp; Wallets
+            </button>
+            <button
+              type="button"
+              onClick={() => setAccountsMode('solvency')}
+              style={{
+                padding: '0.45rem 0.9rem',
+                borderRadius: '8px',
+                border:
+                  accountsMode === 'solvency'
+                    ? '1px solid #8B5CF6'
+                    : '1px solid var(--border-subtle)',
+                backgroundColor:
+                  accountsMode === 'solvency'
+                    ? 'rgba(139, 92, 246, 0.16)'
+                    : 'rgba(15, 23, 42, 0.45)',
+                color: accountsMode === 'solvency' ? '#E9D5FF' : 'var(--text-muted)',
+                fontWeight: 700,
+                fontSize: '0.82rem',
+                cursor: 'pointer',
+              }}
+            >
+              Solvency &amp; Platform Exposure
+            </button>
+          </div>
+
+          {accountsMode === 'operational' ? (
+            <FinancialManagementWorkspace
+              key={`accounts-${currentDiscordId}`}
+              onNavigateTab={onNavigateTab}
+              initialSubTab={sectionSubTabOverrides.accounts || 'accounts'}
+              allowedSubTabs={ACCOUNTS_SUB_TABS}
+            />
+          ) : (
+            <AdminFinanceOverviewWorkspace
+              key={`solvency-${currentDiscordId}`}
+              onNavigateTab={onNavigateTab}
+            />
+          )}
+        </div>
+      )}
+
+      {activeSection === 'transactions' && (
+        <FinancialManagementWorkspace
+          key={`transactions-${currentDiscordId}`}
+          onNavigateTab={onNavigateTab}
+          initialSubTab={sectionSubTabOverrides.transactions || 'transfers'}
+          allowedSubTabs={TRANSACTIONS_SUB_TABS}
+        />
+      )}
+
+      {activeSection === 'payments' && (
+        <FinancialManagementWorkspace
+          key={`payments-${currentDiscordId}`}
+          onNavigateTab={onNavigateTab}
+          initialSubTab={sectionSubTabOverrides.payments || 'deposits'}
+          allowedSubTabs={PAYMENTS_SUB_TABS}
+        />
+      )}
+
+      {activeSection === 'advanced' && (
+        <FinancialManagementWorkspace
+          key={`advanced-${currentDiscordId}`}
+          onNavigateTab={onNavigateTab}
+          initialSubTab={sectionSubTabOverrides.advanced || 'ledger'}
+          allowedSubTabs={ADVANCED_SUB_TABS}
+        />
+      )}
+    </div>
+  );
+};

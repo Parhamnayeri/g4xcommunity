@@ -1044,4 +1044,285 @@ ownerPortalRouter.post(
   }
 );
 
+// ─────────────────────────────────────────────────────────────────────────────
+// 7. OWNER FINANCE CENTER OVERVIEW (READ-ONLY, NON-OVERLAPPING)
+// ─────────────────────────────────────────────────────────────────────────────
+
+const CLEARING_ACCOUNT_CODES = new Set(['clearing_adjustment_usd', 'clearing_adjustment_irr']);
+
+ownerPortalRouter.get(
+  ['/owner/finance-center/overview', '/api/owner/finance-center/overview'],
+  requireAuth,
+  requireOwnerPortalAccess,
+  async (req: Request, res: Response): Promise<void> => {
+    try {
+      res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, private');
+      res.setHeader('Pragma', 'no-cache');
+
+      const user = (req as AuthenticatedRequest).user;
+
+      const [
+        allFinancialAccounts,
+        legacyPlatforms,
+        configs,
+        activeExchangeRate,
+        walletsV2Agg,
+        walletsV1Agg,
+        completedUsdOrdersAgg,
+        recentTransactions,
+        pendingBoosterWithdrawalsAgg,
+        pendingPlatformWithdrawalsCount,
+        pendingDepositReviewsCount,
+        openReconciliationDiscrepanciesCount,
+      ] = await Promise.all([
+        prisma.financialAccount.findMany({
+          orderBy: [{ category: 'asc' }, { accountType: 'asc' }, { name: 'asc' }],
+        }),
+        prisma.platformAccount.findMany({
+          orderBy: { accountRef: 'asc' },
+        }),
+        prisma.systemFinancialConfig.findMany({
+          where: { key: { in: ['site_treasury_usdt', 'site_treasury_irt', 'admin_usd_irt_rate'] } },
+        }),
+        prisma.exchangeRate.findFirst({
+          where: { fromCurrency: 'USD', toCurrency: 'IRR', isActive: true },
+          orderBy: { effectiveAt: 'desc' },
+        }),
+        prisma.walletV2.aggregate({
+          _sum: {
+            availableCents: true,
+            reservedCents: true,
+            frozenCents: true,
+            pendingEarningsCents: true,
+            confirmedEarningsCents: true,
+          },
+        }),
+        prisma.wallet.aggregate({
+          _sum: {
+            balanceUsd: true,
+            escrowUsd: true,
+            balanceUsdt: true,
+            balanceIrt: true,
+          },
+        }),
+        prisma.order.aggregate({
+          where: { status: 'completed', currency: 'USD' },
+          _sum: {
+            grossAmountMinor: true,
+            platformFeeMinor: true,
+          },
+        }),
+        prisma.financialTransaction.findMany({
+          take: 10,
+          orderBy: { createdAt: 'desc' },
+          select: {
+            id: true,
+            transactionRef: true,
+            accountId: true,
+            type: true,
+            direction: true,
+            amount: true,
+            currency: true,
+            status: true,
+            reason: true,
+            description: true,
+            orderRef: true,
+            createdAt: true,
+            account: {
+              select: {
+                id: true,
+                accountRef: true,
+                name: true,
+                category: true,
+              },
+            },
+          },
+        }),
+        prisma.boosterWithdrawalRequest.aggregate({
+          where: {
+            status: {
+              in: ['REQUESTED', 'USER_CONFIRMED', 'RESERVED', 'UNDER_ADMIN_REVIEW', 'PROCESSING'],
+            },
+          },
+          _count: { _all: true },
+          _sum: { requestedUsdCents: true },
+        }),
+        prisma.platformWithdrawal.count({
+          where: { status: { in: ['PENDING', 'PROCESSING'] } },
+        }),
+        prisma.advertiserFundingRequest.count({
+          where: {
+            status: {
+              in: [
+                'PAYMENT_SUBMITTED',
+                'PENDING_ADMIN_VERIFICATION',
+                'PENDING_VERIFICATION',
+                'PENDING_BUSINESS_CONFIRMATION',
+              ],
+            },
+          },
+        }),
+        prisma.balanceReconciliationRecord.count({
+          where: { status: 'DISCREPANCY' },
+        }),
+      ]);
+
+      const configMap = new Map(configs.map((c) => [c.key, c.value]));
+      const siteUsdt = Number(configMap.get('site_treasury_usdt') || 0) || 0;
+      const siteIrt = Number(configMap.get('site_treasury_irt') || 0) || 0;
+      const configUsdIrtRate = Number(configMap.get('admin_usd_irt_rate') || 90000) || 90000;
+      const usdToToman = activeExchangeRate?.rate || configUsdIrtRate;
+
+      const inactiveOrSuspendedAccountsCount = allFinancialAccounts.filter(
+        (acc) => acc.status !== 'ACTIVE'
+      ).length;
+
+      const activeAccounts = allFinancialAccounts.filter((acc) => acc.status === 'ACTIVE');
+      const serializeAcc = (acc: (typeof activeAccounts)[number]) => ({
+        id: acc.id,
+        code: acc.accountRef,
+        name: acc.name,
+        category: acc.category,
+        accountType: acc.accountType,
+        currency: acc.currency,
+        availableBalance: Number(acc.availableBalance),
+        reservedBalance: Number(acc.reservedBalance),
+        currentBalance: Number(acc.currentBalance),
+        status: acc.status,
+        isClearing: CLEARING_ACCOUNT_CODES.has(acc.accountRef),
+      });
+
+      const serializedActive = activeAccounts.map(serializeAcc);
+      const clearingAccounts = serializedActive.filter((acc) => acc.isClearing);
+      const operatingAccounts = serializedActive.filter((acc) => !acc.isClearing);
+
+      const platformAccounts = operatingAccounts.filter((acc) => acc.category === 'PLATFORM');
+      const internalUsdAccounts = operatingAccounts.filter(
+        (acc) => acc.category === 'INTERNAL' && acc.currency === 'USD'
+      );
+      const tomanAccounts = operatingAccounts.filter((acc) => acc.currency === 'IRR');
+
+      const operatingUsdAccounts = operatingAccounts.filter((acc) => acc.currency === 'USD');
+      const operatingUsdAvailableCents = operatingUsdAccounts.reduce((sum, a) => sum + a.availableBalance, 0);
+      const operatingUsdReservedCents = operatingUsdAccounts.reduce((sum, a) => sum + a.reservedBalance, 0);
+      const operatingUsdTotalCents = operatingUsdAccounts.reduce((sum, a) => sum + a.currentBalance, 0);
+      const platformUsdTotalCents = platformAccounts
+        .filter((a) => a.currency === 'USD')
+        .reduce((sum, a) => sum + a.currentBalance, 0);
+      const internalUsdTotalCents = internalUsdAccounts.reduce((sum, a) => sum + a.currentBalance, 0);
+
+      const operatingTomanAvailable = tomanAccounts.reduce((sum, a) => sum + a.availableBalance, 0);
+      const operatingTomanReserved = tomanAccounts.reduce((sum, a) => sum + a.reservedBalance, 0);
+      const operatingTomanTotal = tomanAccounts.reduce((sum, a) => sum + a.currentBalance, 0);
+
+      const clearingUsdCents = clearingAccounts
+        .filter((a) => a.currency === 'USD')
+        .reduce((sum, a) => sum + a.currentBalance, 0);
+      const clearingToman = clearingAccounts
+        .filter((a) => a.currency === 'IRR')
+        .reduce((sum, a) => sum + a.currentBalance, 0);
+
+      res.json({
+        success: true,
+        generatedAt: new Date().toISOString(),
+        ownerId: user.discordId,
+        summary: {
+          operatingUsd: {
+            availableCents: operatingUsdAvailableCents,
+            reservedCents: operatingUsdReservedCents,
+            totalCents: operatingUsdTotalCents,
+            platformTotalCents: platformUsdTotalCents,
+            internalTotalCents: internalUsdTotalCents,
+            accountCount: operatingUsdAccounts.length,
+          },
+          operatingToman: {
+            availableToman: operatingTomanAvailable,
+            reservedToman: operatingTomanReserved,
+            totalToman: operatingTomanTotal,
+            accountCount: tomanAccounts.length,
+          },
+          clearing: {
+            usdCents: clearingUsdCents,
+            toman: clearingToman,
+            note: 'Technical clearing & offset accounts are excluded from spendable operating balances.',
+          },
+          treasury: {
+            siteUsdt,
+            siteIrt,
+            completedOrderGrossUsdCents: completedUsdOrdersAgg._sum.grossAmountMinor || 0,
+            completedOrderFeeRevenueUsdCents: completedUsdOrdersAgg._sum.platformFeeMinor || 0,
+          },
+          liabilities: {
+            walletV2AvailableCents: walletsV2Agg._sum.availableCents || 0,
+            walletV2ReservedCents: walletsV2Agg._sum.reservedCents || 0,
+            walletV2FrozenCents: walletsV2Agg._sum.frozenCents || 0,
+            walletV2PendingEarningsCents: walletsV2Agg._sum.pendingEarningsCents || 0,
+            walletV2ConfirmedEarningsCents: walletsV2Agg._sum.confirmedEarningsCents || 0,
+            walletV1BalanceUsdCents: Math.round((walletsV1Agg._sum.balanceUsd || 0) * 100),
+            walletV1EscrowUsdCents: Math.round((walletsV1Agg._sum.escrowUsd || 0) * 100),
+            walletV1BalanceUsdt: walletsV1Agg._sum.balanceUsdt || 0,
+            walletV1BalanceIrt: walletsV1Agg._sum.balanceIrt || 0,
+            pendingBoosterWithdrawalsCount: pendingBoosterWithdrawalsAgg._count._all || 0,
+            pendingBoosterWithdrawalsUsdCents: pendingBoosterWithdrawalsAgg._sum.requestedUsdCents || 0,
+            pendingPlatformWithdrawalsCount,
+          },
+          netProfit: {
+            available: false,
+            reason:
+              'Comprehensive all-time Net Profit requires full operating expense & FX P&L tracking and is intentionally not derived from order fee revenue.',
+          },
+          exchangeRate: {
+            usdToToman,
+            source: activeExchangeRate ? activeExchangeRate.source : 'SYSTEM_CONFIG',
+            effectiveAt: activeExchangeRate ? activeExchangeRate.effectiveAt.toISOString() : null,
+          },
+        },
+        accountGroups: {
+          platformAccounts,
+          internalUsdAccounts,
+          tomanAccounts,
+          clearingAccounts,
+          legacyPlatformAccounts: legacyPlatforms.map((p) => ({
+            id: p.id,
+            code: p.accountRef,
+            name: p.displayName,
+            currency: p.currency,
+            availableMinor: p.eligibleBalanceMinor,
+            pendingMinor: p.pendingReleaseMinor,
+            totalMinor: p.eligibleBalanceMinor + p.pendingReleaseMinor + p.reservedBatchMinor,
+          })),
+        },
+        recentActivity: recentTransactions.map((tx) => ({
+          id: tx.id,
+          transactionRef: tx.transactionRef,
+          accountId: tx.accountId,
+          accountCode: tx.account?.accountRef || '',
+          accountName: tx.account?.name || 'Unknown Account',
+          accountCategory: tx.account?.category || '',
+          type: tx.type,
+          direction: tx.direction,
+          amount: Number(tx.amount),
+          currency: tx.currency,
+          status: tx.status,
+          reason: tx.reason,
+          description: tx.description,
+          orderRef: tx.orderRef,
+          createdAt: tx.createdAt.toISOString(),
+        })),
+        pendingAndAlerts: {
+          pendingBoosterWithdrawalsCount: pendingBoosterWithdrawalsAgg._count._all || 0,
+          pendingBoosterWithdrawalsUsdCents: pendingBoosterWithdrawalsAgg._sum.requestedUsdCents || 0,
+          pendingPlatformWithdrawalsCount,
+          pendingDepositReviewsCount,
+          openReconciliationDiscrepanciesCount,
+          inactiveOrSuspendedAccountsCount,
+        },
+      });
+    } catch (err: any) {
+      res.status(500).json({ error: 'FINANCE_CENTER_OVERVIEW_FAILED', message: err.message });
+    }
+  }
+);
+
+
 
