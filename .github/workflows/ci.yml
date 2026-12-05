@@ -136,6 +136,9 @@ jobs:
       - name: Run Exchange reorganization & trading security suite
         run: npm run test:exchange:reorg
 
+      - name: Run Exchange frontend behavioral & navigation suite
+        run: npm run test:exchange:frontend
+
       - name: Run Discord command registry suite
         run: npm run test:discord-commands
 

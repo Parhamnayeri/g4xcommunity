@@ -30,8 +30,12 @@ import type {
   UserReputationSummary,
 } from '../types/exchange';
 import {
+  ExchangeAuthSnapshot,
   ExchangeRequestTracker,
+  IdentityScopedData,
   OverviewSection,
+  createIdentityScoped,
+  readIdentityScoped,
   resolveOverviewSection,
 } from '../utils/exchangeStateGuard';
 
@@ -97,23 +101,45 @@ function renderStatusPill(status: string | undefined | null) {
 export const ExchangeOverviewPage: React.FC = () => {
   const { user, status: authStatus } = useAuth();
   const [searchParams, setSearchParams] = useSearchParams();
+  const currentDiscordId = authStatus === 'authenticated' && user?.discordId ? user.discordId : null;
 
   const [activeSection, setActiveSection] = useState<OverviewSection>(() =>
     resolveOverviewSection(searchParams.get('section'), searchParams.get('tab'), searchParams.get('role'))
   );
   const [historyRoleFilter, setHistoryRoleFilter] = useState<HistoryRoleFilter>('ALL');
 
-  const [buyerData, setBuyerData] = useState<BuyerDashboardData | null>(null);
-  const [sellerData, setSellerData] = useState<SellerDashboardData | null>(null);
-  const [eligibility, setEligibility] = useState<ExchangeEligibilityResponse | null>(null);
-  const [loading, setLoading] = useState<boolean>(false);
-  const [error, setError] = useState<string | null>(null);
+  const [scopedBuyerData, setScopedBuyerData] = useState<IdentityScopedData<BuyerDashboardData | null>>(() =>
+    createIdentityScoped(null, null)
+  );
+  const [scopedSellerData, setScopedSellerData] = useState<IdentityScopedData<SellerDashboardData | null>>(() =>
+    createIdentityScoped(null, null)
+  );
+  const [scopedEligibility, setScopedEligibility] = useState<IdentityScopedData<ExchangeEligibilityResponse | null>>(() =>
+    createIdentityScoped(null, null)
+  );
+  const [scopedError, setScopedError] = useState<IdentityScopedData<string | null>>(() =>
+    createIdentityScoped(null, null)
+  );
+  const [buyerLoading, setBuyerLoading] = useState<boolean>(false);
+  const [sellerLoading, setSellerLoading] = useState<boolean>(false);
+  const [eligibilityLoading, setEligibilityLoading] = useState<boolean>(false);
 
-  const trackerRef = useRef<ExchangeRequestTracker>(new ExchangeRequestTracker());
-  const activeAuthRef = useRef<{ userId: string | null; status: typeof authStatus }>({
-    userId: authStatus === 'authenticated' && user?.discordId ? user.discordId : null,
+  // Independent request trackers per asynchronous resource + live auth snapshot ref
+  const buyerTrackerRef = useRef<ExchangeRequestTracker>(new ExchangeRequestTracker({ requireAuth: true }));
+  const sellerTrackerRef = useRef<ExchangeRequestTracker>(new ExchangeRequestTracker({ requireAuth: true }));
+  const eligibilityTrackerRef = useRef<ExchangeRequestTracker>(new ExchangeRequestTracker({ requireAuth: true }));
+  const activeAuthRef = useRef<ExchangeAuthSnapshot>({
+    userId: currentDiscordId,
     status: authStatus,
   });
+  activeAuthRef.current = { userId: currentDiscordId, status: authStatus };
+
+  // Synchronously derive identity-bound private state during render before effects run
+  const buyerData = readIdentityScoped(scopedBuyerData, currentDiscordId, null);
+  const sellerData = readIdentityScoped(scopedSellerData, currentDiscordId, null);
+  const eligibility = readIdentityScoped(scopedEligibility, currentDiscordId, null);
+  const error = readIdentityScoped(scopedError, currentDiscordId, null);
+  const loading = Boolean(currentDiscordId) && (buyerLoading || sellerLoading || eligibilityLoading);
 
   useEffect(() => {
     setActiveSection(
@@ -130,72 +156,111 @@ export const ExchangeOverviewPage: React.FC = () => {
     } else {
       next.set('section', section);
     }
-    setSearchParams(next, { replace: true });
+    setSearchParams(next);
   };
 
   useEffect(() => {
-    const currentDiscordId = authStatus === 'authenticated' && user?.discordId ? user.discordId : null;
-    activeAuthRef.current = { userId: currentDiscordId, status: authStatus };
+    buyerTrackerRef.current.invalidate();
+    sellerTrackerRef.current.invalidate();
+    eligibilityTrackerRef.current.invalidate();
 
-    setBuyerData(null);
-    setSellerData(null);
-    setEligibility(null);
-    setError(null);
+    setScopedBuyerData(createIdentityScoped(currentDiscordId, null));
+    setScopedSellerData(createIdentityScoped(currentDiscordId, null));
+    setScopedEligibility(createIdentityScoped(currentDiscordId, null));
+    setScopedError(createIdentityScoped(currentDiscordId, null));
+    setHistoryRoleFilter('ALL');
 
     if (authStatus !== 'authenticated' || !currentDiscordId) {
-      trackerRef.current.invalidate();
-      setLoading(false);
+      setBuyerLoading(false);
+      setSellerLoading(false);
+      setEligibilityLoading(false);
       return;
     }
 
-    let cancelled = false;
-    const captured = trackerRef.current.beginRequest({
-      userId: currentDiscordId,
-      status: authStatus,
-    });
-    setLoading(true);
+    let aborted = false;
+    const authSnapshot: ExchangeAuthSnapshot = { userId: currentDiscordId, status: authStatus };
+    const capturedBuyer = buyerTrackerRef.current.beginRequest(authSnapshot);
+    const capturedSeller = sellerTrackerRef.current.beginRequest(authSnapshot);
+    const capturedElig = eligibilityTrackerRef.current.beginRequest(authSnapshot);
 
-    Promise.all([
-      getExchangeBuyerDashboard(),
-      getExchangeSellerDashboard(),
-      fetchExchangeEligibility(),
-    ])
-      .then(([buyerRes, sellerRes, eligRes]) => {
-        if (
-          cancelled ||
-          !trackerRef.current.shouldAcceptResponse(captured, activeAuthRef.current)
-        ) {
-          return;
-        }
-        setBuyerData(buyerRes);
-        setSellerData(sellerRes);
-        setEligibility(eligRes);
+    setBuyerLoading(true);
+    setSellerLoading(true);
+    setEligibilityLoading(true);
+
+    getExchangeBuyerDashboard()
+      .then((buyerRes) => {
+        if (aborted || !buyerTrackerRef.current.shouldAcceptResponse(capturedBuyer, activeAuthRef.current)) return;
+        setScopedBuyerData(createIdentityScoped(currentDiscordId, buyerRes));
       })
       .catch((err: any) => {
-        if (
-          cancelled ||
-          !trackerRef.current.shouldAcceptResponse(captured, activeAuthRef.current)
-        ) {
-          return;
-        }
-        setBuyerData(null);
-        setSellerData(null);
-        setEligibility(null);
-        setError(err?.response?.data?.error || err?.message || 'Failed to load Exchange overview.');
+        if (aborted || !buyerTrackerRef.current.shouldAcceptResponse(capturedBuyer, activeAuthRef.current)) return;
+        setScopedBuyerData(createIdentityScoped(currentDiscordId, null));
+        setScopedError(
+          createIdentityScoped(
+            currentDiscordId,
+            err?.response?.data?.error || err?.message || 'Failed to load buyer overview.'
+          )
+        );
       })
       .finally(() => {
-        if (
-          !cancelled &&
-          trackerRef.current.shouldAcceptResponse(captured, activeAuthRef.current)
-        ) {
-          setLoading(false);
+        if (!aborted && buyerTrackerRef.current.shouldAcceptResponse(capturedBuyer, activeAuthRef.current)) {
+          setBuyerLoading(false);
+        }
+      });
+
+    getExchangeSellerDashboard()
+      .then((sellerRes) => {
+        if (aborted || !sellerTrackerRef.current.shouldAcceptResponse(capturedSeller, activeAuthRef.current)) return;
+        setScopedSellerData(createIdentityScoped(currentDiscordId, sellerRes));
+      })
+      .catch((err: any) => {
+        if (aborted || !sellerTrackerRef.current.shouldAcceptResponse(capturedSeller, activeAuthRef.current)) return;
+        setScopedSellerData(createIdentityScoped(currentDiscordId, null));
+        setScopedError((prev) =>
+          readIdentityScoped(prev, currentDiscordId, null)
+            ? prev
+            : createIdentityScoped(
+                currentDiscordId,
+                err?.response?.data?.error || err?.message || 'Failed to load seller overview.'
+              )
+        );
+      })
+      .finally(() => {
+        if (!aborted && sellerTrackerRef.current.shouldAcceptResponse(capturedSeller, activeAuthRef.current)) {
+          setSellerLoading(false);
+        }
+      });
+
+    fetchExchangeEligibility()
+      .then((eligRes) => {
+        if (aborted || !eligibilityTrackerRef.current.shouldAcceptResponse(capturedElig, activeAuthRef.current)) return;
+        setScopedEligibility(createIdentityScoped(currentDiscordId, eligRes));
+      })
+      .catch((err: any) => {
+        if (aborted || !eligibilityTrackerRef.current.shouldAcceptResponse(capturedElig, activeAuthRef.current)) return;
+        setScopedEligibility(createIdentityScoped(currentDiscordId, null));
+        setScopedError((prev) =>
+          readIdentityScoped(prev, currentDiscordId, null)
+            ? prev
+            : createIdentityScoped(
+                currentDiscordId,
+                err?.response?.data?.error || err?.message || 'Failed to load eligibility status.'
+              )
+        );
+      })
+      .finally(() => {
+        if (!aborted && eligibilityTrackerRef.current.shouldAcceptResponse(capturedElig, activeAuthRef.current)) {
+          setEligibilityLoading(false);
         }
       });
 
     return () => {
-      cancelled = true;
+      aborted = true;
+      buyerTrackerRef.current.invalidate();
+      sellerTrackerRef.current.invalidate();
+      eligibilityTrackerRef.current.invalidate();
     };
-  }, [authStatus, user?.discordId]);
+  }, [authStatus, currentDiscordId]);
 
   const wallet = buyerData?.summary?.wallet || sellerData?.summary?.wallet;
   const buyerRep: UserReputationSummary | undefined = buyerData?.summary?.reputation;

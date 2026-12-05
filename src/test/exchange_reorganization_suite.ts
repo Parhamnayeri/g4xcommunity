@@ -31,6 +31,8 @@ import { ensureExchangeDefaults } from '../services/exchangeConfigService';
 
 const {
   ExchangeRequestTracker,
+  createIdentityScoped,
+  readIdentityScoped,
   resolveOverviewSection,
   resolveTradingTab,
 } = require(path.join(process.cwd(), 'frontend', 'src', 'utils', 'exchangeStateGuard'));
@@ -121,6 +123,23 @@ async function main() {
       'In-flight Exchange response rejected after logout'
     );
 
+    const publicTracker = new ExchangeRequestTracker({ requireAuth: false });
+    const pubReq1 = publicTracker.beginRequest({ userId: null, status: 'unauthenticated' });
+    const pubReq2 = publicTracker.beginRequest({ userId: null, status: 'unauthenticated' });
+    check(
+      publicTracker.shouldAcceptResponse(pubReq1, { userId: null, status: 'unauthenticated' }) === false &&
+        publicTracker.shouldAcceptResponse(pubReq2, { userId: null, status: 'unauthenticated' }) === true,
+      'Public marketplace tracker rejects obsolete filter/page request while allowing guest browsing'
+    );
+
+    const scopedSample = createIdentityScoped('user_A', { balance: '$99.00' });
+    check(
+      readIdentityScoped(scopedSample, 'user_A', null)?.balance === '$99.00' &&
+        readIdentityScoped(scopedSample, 'user_B', null) === null &&
+        readIdentityScoped(scopedSample, null, null) === null,
+      'IdentityScopedData blocks cross-user and logged-out reads prior to effects'
+    );
+
     // ─── 2. Component Separation, Naming, Navigation & Obsolete File Checks ────
     console.log('\n--- 2. Component Separation, Naming, Navigation & Cleanup ---');
     const appSrc = fs.readFileSync(path.join(process.cwd(), 'frontend', 'src', 'App.tsx'), 'utf8');
@@ -163,8 +182,12 @@ async function main() {
         overviewSrc.includes('Open Trading Dashboard') &&
         overviewSrc.includes('Transaction History') &&
         overviewSrc.includes('Central G4X Wallet') &&
-        overviewSrc.includes('Exchange Reputation'),
-      'ExchangeOverviewPage contains required titles, wallet, reputation, transaction history & Trading Dashboard CTA'
+        overviewSrc.includes('Exchange Reputation') &&
+        overviewSrc.includes('readIdentityScoped') &&
+        overviewSrc.includes('buyerTrackerRef') &&
+        overviewSrc.includes('sellerTrackerRef') &&
+        overviewSrc.includes('eligibilityTrackerRef'),
+      'ExchangeOverviewPage contains required titles, independent trackers, identity scoping & Trading Dashboard CTA'
     );
     check(
       !overviewSrc.includes('createBuyOrder') &&
@@ -182,10 +205,20 @@ async function main() {
         tradingSrc.includes('Active Trades') &&
         tradingSrc.includes('Create Buy Order') &&
         tradingSrc.includes('to="/exchange"') &&
-        tradingSrc.includes('to="/exchange?section=history"'),
-      'ExchangeTradingDashboardPage contains consistent titles, 4 trading tabs, Create Buy Order, Overview & History links'
+        tradingSrc.includes('to="/exchange?section=history"') &&
+        tradingSrc.includes('marketplaceTrackerRef') &&
+        tradingSrc.includes('myOrdersTrackerRef') &&
+        tradingSrc.includes('myOffersTrackerRef') &&
+        tradingSrc.includes('myTradesTrackerRef') &&
+        !tradingSrc.includes('void requestTrackerRef'),
+      'ExchangeTradingDashboardPage uses active per-resource trackers, 4 tabs, pagination, Create Buy Order & Overview/History links'
     );
     check(!tradingSrc.includes('activeTab === \'my_trades\''), 'Trading Dashboard uses active_trades instead of legacy my_trades state');
+
+    check(
+      buyOrderDetailSrc.includes('/exchange/dashboard?tab=my_offers'),
+      'BuyOrderDetailPage includes workflow link to View in My Sell Offers'
+    );
 
     check(
       layoutSrc.includes("location.pathname.startsWith('/exchange/transactions')") &&

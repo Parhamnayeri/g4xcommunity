@@ -630,9 +630,22 @@ export const ExchangeBuyOrderDetailPage: React.FC = () => {
                       backgroundColor: offerFeedback.type === 'success' ? 'rgba(16, 185, 129, 0.15)' : 'rgba(239, 68, 68, 0.15)',
                       border: `1px solid ${offerFeedback.type === 'success' ? '#10B981' : '#EF4444'}`,
                       color: offerFeedback.type === 'success' ? '#10B981' : '#EF4444',
+                      display: 'flex',
+                      justifyContent: 'space-between',
+                      alignItems: 'center',
+                      flexWrap: 'wrap',
+                      gap: '8px',
                     }}
                   >
-                    {offerFeedback.message}
+                    <span>{offerFeedback.message}</span>
+                    {offerFeedback.type === 'success' && (
+                      <Link
+                        to="/exchange/dashboard?tab=my_offers"
+                        style={{ color: '#FACC15', fontWeight: 700, textDecoration: 'none' }}
+                      >
+                        View in My Sell Offers →
+                      </Link>
+                    )}
                   </div>
                 )}
 

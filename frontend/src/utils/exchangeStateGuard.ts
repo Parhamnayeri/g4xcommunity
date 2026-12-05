@@ -36,13 +36,46 @@ export interface CapturedExchangeRequest {
   expectedUserId: string | null;
 }
 
+export interface ExchangeRequestTrackerOptions {
+  requireAuth?: boolean;
+}
+
+export interface IdentityScopedData<T> {
+  ownerUserId: string | null;
+  value: T;
+}
+
+export function createIdentityScoped<T>(ownerUserId: string | null, value: T): IdentityScopedData<T> {
+  return { ownerUserId, value };
+}
+
 /**
- * Tracks async Exchange requests against both generation number and authenticated
- * user identity so delayed or out-of-order responses are discarded after logout
- * or account switching.
+ * Returns the identity-bound value ONLY when `currentUserId` matches the identity
+ * that owns the value, preventing pre-effect flashes across account switches or logout.
+ */
+export function readIdentityScoped<T>(
+  scoped: IdentityScopedData<T>,
+  currentUserId: string | null,
+  fallback: T
+): T {
+  if (!currentUserId || scoped.ownerUserId !== currentUserId) {
+    return fallback;
+  }
+  return scoped.value;
+}
+
+/**
+ * Tracks independent async Exchange requests against both resource-specific generation
+ * numbers and (for private resources) authenticated user identity so obsolete, aborted,
+ * delayed, or cross-user responses never overwrite active UI state.
  */
 export class ExchangeRequestTracker {
   private generation = 0;
+  private readonly requireAuth: boolean;
+
+  constructor(options?: ExchangeRequestTrackerOptions) {
+    this.requireAuth = options?.requireAuth ?? true;
+  }
 
   public get currentGeneration(): number {
     return this.generation;
@@ -67,6 +100,9 @@ export class ExchangeRequestTracker {
   ): boolean {
     if (captured.generation !== this.generation) {
       return false;
+    }
+    if (!this.requireAuth) {
+      return true;
     }
     if (currentAuth.status !== 'authenticated' || !currentAuth.userId) {
       return false;

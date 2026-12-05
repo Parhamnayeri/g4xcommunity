@@ -48,10 +48,14 @@ import {
 } from '../services/exchangeMarketplace';
 
 import {
-  TradingDashboardTab,
-  TERMINAL_TRADE_STATUSES,
-  resolveTradingTab,
+  ExchangeAuthSnapshot,
   ExchangeRequestTracker,
+  IdentityScopedData,
+  TERMINAL_TRADE_STATUSES,
+  TradingDashboardTab,
+  createIdentityScoped,
+  readIdentityScoped,
+  resolveTradingTab,
 } from '../utils/exchangeStateGuard';
 
 export const ExchangeTradingDashboardPage: React.FC = () => {
@@ -62,10 +66,19 @@ export const ExchangeTradingDashboardPage: React.FC = () => {
   const currentDiscordId = isAuthenticated && user?.discordId ? user.discordId : null;
   const hasPrivilegedBuyerRole = hasRole('staff', 'management', 'manager', 'admin', 'owner');
 
-  const requestTrackerRef = useRef<ExchangeRequestTracker>(new ExchangeRequestTracker());
-  const userReqGenRef = useRef<number>(0);
-  const activeUserIdRef = useRef<string | null>(currentDiscordId);
-  void requestTrackerRef;
+  // Independent request trackers per async resource + live auth snapshot ref
+  const catalogTrackerRef = useRef<ExchangeRequestTracker>(new ExchangeRequestTracker({ requireAuth: false }));
+  const marketplaceTrackerRef = useRef<ExchangeRequestTracker>(new ExchangeRequestTracker({ requireAuth: false }));
+  const eligibilityTrackerRef = useRef<ExchangeRequestTracker>(new ExchangeRequestTracker({ requireAuth: true }));
+  const myOrdersTrackerRef = useRef<ExchangeRequestTracker>(new ExchangeRequestTracker({ requireAuth: true }));
+  const myOffersTrackerRef = useRef<ExchangeRequestTracker>(new ExchangeRequestTracker({ requireAuth: true }));
+  const myTradesTrackerRef = useRef<ExchangeRequestTracker>(new ExchangeRequestTracker({ requireAuth: true }));
+
+  const activeAuthRef = useRef<ExchangeAuthSnapshot>({
+    userId: currentDiscordId,
+    status,
+  });
+  activeAuthRef.current = { userId: currentDiscordId, status };
 
   // Navigation Tabs
   const [activeTab, setActiveTabState] = useState<TradingDashboardTab>(() =>
@@ -73,29 +86,38 @@ export const ExchangeTradingDashboardPage: React.FC = () => {
   );
   const [showClosedTrades, setShowClosedTrades] = useState(false);
 
-  // Phase 4 State
-  const [myOffers, setMyOffers] = useState<ExchangeSellOfferItem[]>([]);
+  // Identity-scoped private Phase 4 & Dashboard State
+  const [scopedMyOffers, setScopedMyOffers] = useState<IdentityScopedData<ExchangeSellOfferItem[]>>(() =>
+    createIdentityScoped(null, [])
+  );
   const [myOffersLoading, setMyOffersLoading] = useState(false);
-  const [myTrades, setMyTrades] = useState<ExchangeTradeItem[]>([]);
+  const [scopedMyTrades, setScopedMyTrades] = useState<IdentityScopedData<ExchangeTradeItem[]>>(() =>
+    createIdentityScoped(null, [])
+  );
   const [myTradesLoading, setMyTradesLoading] = useState(false);
 
-  // Catalog State
+  // Public Catalog State
   const [catalogGames, setCatalogGames] = useState<ExchangeGameItem[]>([]);
   const [catalogCurrencies, setCatalogCurrencies] = useState<ExchangeCurrencyItem[]>([]);
   const [catalogRegions, setCatalogRegions] = useState<ExchangeRegionItem[]>([]);
   const [catalogDeliveryMethods, setCatalogDeliveryMethods] = useState<ExchangeDeliveryMethodItem[]>([]);
 
-  // User Eligibility State
-  const [eligibility, setEligibility] = useState<ExchangeEligibilityResponse | null>(null);
+  // Identity-scoped Eligibility State
+  const [scopedEligibility, setScopedEligibility] = useState<IdentityScopedData<ExchangeEligibilityResponse | null>>(() =>
+    createIdentityScoped(null, null)
+  );
 
-  // Marketplace Orders State
+  // Marketplace Orders State & Pagination
   const [orders, setOrders] = useState<ExchangeBuyOrderItem[]>([]);
   const [ordersLoading, setOrdersLoading] = useState(true);
   const [ordersTotal, setOrdersTotal] = useState(0);
+  const [ordersPage, setOrdersPage] = useState(1);
   const [ordersLimit] = useState(20);
 
-  // My Buy Orders State
-  const [myOrders, setMyOrders] = useState<ExchangeBuyOrderItem[]>([]);
+  // Identity-scoped My Buy Orders State
+  const [scopedMyOrders, setScopedMyOrders] = useState<IdentityScopedData<ExchangeBuyOrderItem[]>>(() =>
+    createIdentityScoped(null, [])
+  );
   const [myOrdersLoading, setMyOrdersLoading] = useState(false);
   const [myOrdersStatusFilter, setMyOrdersStatusFilter] = useState('ALL');
 
@@ -108,26 +130,87 @@ export const ExchangeTradingDashboardPage: React.FC = () => {
   const [filterMaxPriceUsd, setFilterMaxPriceUsd] = useState<string>('');
   const [filterSort, setFilterSort] = useState<string>('price_desc');
 
-  // Modals
-  const [selectedOrderDetails, setSelectedOrderDetails] = useState<ExchangeBuyOrderItem | null>(null);
-  const [isCreateModalOpen, setIsCreateModalOpen] = useState(false);
-  const [isKycModalOpen, setIsKycModalOpen] = useState(false);
+  // Identity-scoped Private Modals & Feedback
+  const [scopedSelectedOrderDetails, setScopedSelectedOrderDetails] = useState<{
+    ownerUserId: string | null;
+    ownerStatus: typeof status;
+    value: ExchangeBuyOrderItem | null;
+  }>({ ownerUserId: null, ownerStatus: status, value: null });
+  const [scopedCreateModalOpen, setScopedCreateModalOpen] = useState<IdentityScopedData<boolean>>(() =>
+    createIdentityScoped(null, false)
+  );
+  const [scopedKycModalOpen, setScopedKycModalOpen] = useState<IdentityScopedData<boolean>>(() =>
+    createIdentityScoped(null, false)
+  );
   const [kycNotes, setKycNotes] = useState('');
   const [kycSubmitting, setKycSubmitting] = useState(false);
-  const [feedbackMessage, setFeedbackMessage] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
+  const [scopedFeedbackMessage, setScopedFeedbackMessage] = useState<
+    IdentityScopedData<{ type: 'success' | 'error'; text: string } | null>
+  >(() => createIdentityScoped(null, null));
+
+  // Synchronous pre-effect identity-bound derived values
+  const eligibility = readIdentityScoped(scopedEligibility, currentDiscordId, null);
+  const myOrders = readIdentityScoped(scopedMyOrders, currentDiscordId, []);
+  const myOffers = readIdentityScoped(scopedMyOffers, currentDiscordId, []);
+  const myTrades = readIdentityScoped(scopedMyTrades, currentDiscordId, []);
+  const isCreateModalOpen = readIdentityScoped(scopedCreateModalOpen, currentDiscordId, false);
+  const isKycModalOpen = readIdentityScoped(scopedKycModalOpen, currentDiscordId, false);
+  const feedbackMessage = readIdentityScoped(scopedFeedbackMessage, currentDiscordId, null);
+  const selectedOrderDetails =
+    scopedSelectedOrderDetails.ownerUserId === currentDiscordId &&
+    scopedSelectedOrderDetails.ownerStatus === status
+      ? scopedSelectedOrderDetails.value
+      : null;
+
+  const setIsCreateModalOpen = useCallback(
+    (open: boolean) => {
+      const uid = activeAuthRef.current.userId;
+      setScopedCreateModalOpen(createIdentityScoped(uid, Boolean(uid && open)));
+    },
+    []
+  );
+
+  const setIsKycModalOpen = useCallback(
+    (open: boolean) => {
+      const uid = activeAuthRef.current.userId;
+      setScopedKycModalOpen(createIdentityScoped(uid, Boolean(uid && open)));
+    },
+    []
+  );
+
+  const setSelectedOrderDetails = useCallback(
+    (order: ExchangeBuyOrderItem | null) => {
+      setScopedSelectedOrderDetails({
+        ownerUserId: activeAuthRef.current.userId,
+        ownerStatus: activeAuthRef.current.status,
+        value: order,
+      });
+    },
+    []
+  );
+
+  const setFeedbackMessage = useCallback(
+    (msg: { type: 'success' | 'error'; text: string } | null) => {
+      setScopedFeedbackMessage(createIdentityScoped(activeAuthRef.current.userId, msg));
+    },
+    []
+  );
 
   // ───────────────────────────────────────────────────────────────────────────
-  // Data Loaders
+  // Data Loaders (Independent Trackers Per Resource)
   // ───────────────────────────────────────────────────────────────────────────
 
   const loadCatalog = useCallback(async () => {
+    const captured = catalogTrackerRef.current.beginRequest(activeAuthRef.current);
     try {
       const data = await fetchPublicCatalog();
+      if (!catalogTrackerRef.current.shouldAcceptResponse(captured, activeAuthRef.current)) return;
       setCatalogGames(data.games || []);
       setCatalogCurrencies(data.currencies || []);
       setCatalogRegions(data.regions || []);
       setCatalogDeliveryMethods(data.deliveryMethods || []);
     } catch (err) {
+      if (!catalogTrackerRef.current.shouldAcceptResponse(captured, activeAuthRef.current)) return;
       console.error('Failed to load exchange catalog:', err);
     }
   }, []);
@@ -141,30 +224,32 @@ export const ExchangeTradingDashboardPage: React.FC = () => {
       } else {
         next.set('tab', tab);
       }
-      setSearchParams(next, { replace: true });
+      setSearchParams(next);
     },
     [searchParams, setSearchParams]
   );
 
   const loadEligibility = useCallback(async () => {
     const reqUserId = currentDiscordId;
-    const gen = userReqGenRef.current;
-    if (!reqUserId) {
-      setEligibility(null);
+    if (!reqUserId || status !== 'authenticated') {
+      eligibilityTrackerRef.current.invalidate();
+      setScopedEligibility(createIdentityScoped(null, null));
       return;
     }
+    const captured = eligibilityTrackerRef.current.beginRequest({ userId: reqUserId, status });
     try {
       const data = await fetchExchangeEligibility();
-      if (gen !== userReqGenRef.current || activeUserIdRef.current !== reqUserId) return;
-      setEligibility(data);
+      if (!eligibilityTrackerRef.current.shouldAcceptResponse(captured, activeAuthRef.current)) return;
+      setScopedEligibility(createIdentityScoped(reqUserId, data));
     } catch (err) {
-      if (gen !== userReqGenRef.current || activeUserIdRef.current !== reqUserId) return;
+      if (!eligibilityTrackerRef.current.shouldAcceptResponse(captured, activeAuthRef.current)) return;
       console.error('Failed to load exchange eligibility:', err);
-      setEligibility(null);
+      setScopedEligibility(createIdentityScoped(reqUserId, null));
     }
-  }, [currentDiscordId]);
+  }, [currentDiscordId, status]);
 
   const loadMarketplaceOrders = useCallback(async () => {
+    const captured = marketplaceTrackerRef.current.beginRequest(activeAuthRef.current);
     setOrdersLoading(true);
     try {
       const minPriceCents = filterMinPriceUsd ? Math.round(parseFloat(filterMinPriceUsd) * 100) : undefined;
@@ -178,16 +263,20 @@ export const ExchangeTradingDashboardPage: React.FC = () => {
         minPriceCents,
         maxPriceCents,
         sort: filterSort,
-        page: 1,
+        page: ordersPage,
         limit: ordersLimit,
       });
 
+      if (!marketplaceTrackerRef.current.shouldAcceptResponse(captured, activeAuthRef.current)) return;
       setOrders(data.orders || []);
       setOrdersTotal(data.total || 0);
     } catch (err) {
+      if (!marketplaceTrackerRef.current.shouldAcceptResponse(captured, activeAuthRef.current)) return;
       console.error('Failed to load marketplace orders:', err);
     } finally {
-      setOrdersLoading(false);
+      if (marketplaceTrackerRef.current.shouldAcceptResponse(captured, activeAuthRef.current)) {
+        setOrdersLoading(false);
+      }
     }
   }, [
     filterGameId,
@@ -197,110 +286,130 @@ export const ExchangeTradingDashboardPage: React.FC = () => {
     filterMinPriceUsd,
     filterMaxPriceUsd,
     filterSort,
+    ordersPage,
     ordersLimit,
   ]);
 
   const loadMyOrders = useCallback(async () => {
     const reqUserId = currentDiscordId;
-    const gen = userReqGenRef.current;
-    if (!reqUserId) {
-      setMyOrders([]);
+    if (!reqUserId || status !== 'authenticated') {
+      myOrdersTrackerRef.current.invalidate();
+      setScopedMyOrders(createIdentityScoped(null, []));
+      setMyOrdersLoading(false);
       return;
     }
+    const captured = myOrdersTrackerRef.current.beginRequest({ userId: reqUserId, status });
     setMyOrdersLoading(true);
     try {
       const res = await fetchMyBuyOrders({
         status: myOrdersStatusFilter !== 'ALL' ? myOrdersStatusFilter : undefined,
       });
-      if (gen !== userReqGenRef.current || activeUserIdRef.current !== reqUserId) return;
-      setMyOrders(res.orders || []);
+      if (!myOrdersTrackerRef.current.shouldAcceptResponse(captured, activeAuthRef.current)) return;
+      setScopedMyOrders(createIdentityScoped(reqUserId, res.orders || []));
     } catch (err) {
-      if (gen !== userReqGenRef.current || activeUserIdRef.current !== reqUserId) return;
+      if (!myOrdersTrackerRef.current.shouldAcceptResponse(captured, activeAuthRef.current)) return;
       console.error('Failed to load my buy orders:', err);
+      setScopedMyOrders(createIdentityScoped(reqUserId, []));
     } finally {
-      if (gen === userReqGenRef.current && activeUserIdRef.current === reqUserId) {
+      if (myOrdersTrackerRef.current.shouldAcceptResponse(captured, activeAuthRef.current)) {
         setMyOrdersLoading(false);
       }
     }
-  }, [currentDiscordId, myOrdersStatusFilter]);
+  }, [currentDiscordId, status, myOrdersStatusFilter]);
 
   const loadMyOffers = useCallback(async () => {
     const reqUserId = currentDiscordId;
-    const gen = userReqGenRef.current;
-    if (!reqUserId) {
-      setMyOffers([]);
+    if (!reqUserId || status !== 'authenticated') {
+      myOffersTrackerRef.current.invalidate();
+      setScopedMyOffers(createIdentityScoped(null, []));
+      setMyOffersLoading(false);
       return;
     }
+    const captured = myOffersTrackerRef.current.beginRequest({ userId: reqUserId, status });
+    setMyOffersLoading(true);
     try {
-      setMyOffersLoading(true);
       const res = await fetchMySellOffers();
-      if (gen !== userReqGenRef.current || activeUserIdRef.current !== reqUserId) return;
-      if (res && res.offers) {
-        setMyOffers(res.offers);
-      }
+      if (!myOffersTrackerRef.current.shouldAcceptResponse(captured, activeAuthRef.current)) return;
+      setScopedMyOffers(createIdentityScoped(reqUserId, res?.offers || []));
     } catch (err: any) {
-      if (gen !== userReqGenRef.current || activeUserIdRef.current !== reqUserId) return;
+      if (!myOffersTrackerRef.current.shouldAcceptResponse(captured, activeAuthRef.current)) return;
       console.error('Failed to load my sell offers:', err);
+      setScopedMyOffers(createIdentityScoped(reqUserId, []));
     } finally {
-      if (gen === userReqGenRef.current && activeUserIdRef.current === reqUserId) {
+      if (myOffersTrackerRef.current.shouldAcceptResponse(captured, activeAuthRef.current)) {
         setMyOffersLoading(false);
       }
     }
-  }, [currentDiscordId]);
+  }, [currentDiscordId, status]);
 
   const loadMyTrades = useCallback(async () => {
     const reqUserId = currentDiscordId;
-    const gen = userReqGenRef.current;
-    if (!reqUserId) {
-      setMyTrades([]);
+    if (!reqUserId || status !== 'authenticated') {
+      myTradesTrackerRef.current.invalidate();
+      setScopedMyTrades(createIdentityScoped(null, []));
+      setMyTradesLoading(false);
       return;
     }
+    const captured = myTradesTrackerRef.current.beginRequest({ userId: reqUserId, status });
+    setMyTradesLoading(true);
     try {
-      setMyTradesLoading(true);
       const res = await fetchTrades();
-      if (gen !== userReqGenRef.current || activeUserIdRef.current !== reqUserId) return;
-      if (res && res.trades) {
-        setMyTrades(res.trades);
-      }
+      if (!myTradesTrackerRef.current.shouldAcceptResponse(captured, activeAuthRef.current)) return;
+      setScopedMyTrades(createIdentityScoped(reqUserId, res?.trades || []));
     } catch (err: any) {
-      if (gen !== userReqGenRef.current || activeUserIdRef.current !== reqUserId) return;
+      if (!myTradesTrackerRef.current.shouldAcceptResponse(captured, activeAuthRef.current)) return;
       console.error('Failed to load active trades:', err);
+      setScopedMyTrades(createIdentityScoped(reqUserId, []));
     } finally {
-      if (gen === userReqGenRef.current && activeUserIdRef.current === reqUserId) {
+      if (myTradesTrackerRef.current.shouldAcceptResponse(captured, activeAuthRef.current)) {
         setMyTradesLoading(false);
       }
     }
-  }, [currentDiscordId]);
+  }, [currentDiscordId, status]);
 
-  // Clear user-scoped state cleanly on logout or account switch
+  // Clear all private user-scoped state & modals whenever auth status or Discord ID changes
   useEffect(() => {
-    if (activeUserIdRef.current !== currentDiscordId) {
-      userReqGenRef.current += 1;
-      activeUserIdRef.current = currentDiscordId;
-      setEligibility(null);
-      setMyOrders([]);
-      setMyOffers([]);
-      setMyTrades([]);
-      setSelectedOrderDetails(null);
-      setIsCreateModalOpen(false);
-      setIsKycModalOpen(false);
-      setFeedbackMessage(null);
+    eligibilityTrackerRef.current.invalidate();
+    myOrdersTrackerRef.current.invalidate();
+    myOffersTrackerRef.current.invalidate();
+    myTradesTrackerRef.current.invalidate();
+
+    setScopedEligibility(createIdentityScoped(currentDiscordId, null));
+    setScopedMyOrders(createIdentityScoped(currentDiscordId, []));
+    setScopedMyOffers(createIdentityScoped(currentDiscordId, []));
+    setScopedMyTrades(createIdentityScoped(currentDiscordId, []));
+    setScopedSelectedOrderDetails({ ownerUserId: currentDiscordId, ownerStatus: status, value: null });
+    setScopedCreateModalOpen(createIdentityScoped(currentDiscordId, false));
+    setScopedKycModalOpen(createIdentityScoped(currentDiscordId, false));
+    setScopedFeedbackMessage(createIdentityScoped(currentDiscordId, null));
+    setKycNotes('');
+    setShowClosedTrades(false);
+
+    if (!currentDiscordId || status !== 'authenticated') {
+      setMyOrdersLoading(false);
+      setMyOffersLoading(false);
+      setMyTradesLoading(false);
     }
-  }, [currentDiscordId]);
+
+    return () => {
+      eligibilityTrackerRef.current.invalidate();
+      myOrdersTrackerRef.current.invalidate();
+      myOffersTrackerRef.current.invalidate();
+      myTradesTrackerRef.current.invalidate();
+    };
+  }, [currentDiscordId, status]);
 
   // Sync URL ?tab= and ?action= query parameters
   useEffect(() => {
     const paramTab = searchParams.get('tab');
-    if (paramTab) {
-      setActiveTabState(resolveTradingTab(paramTab));
-    }
+    setActiveTabState(resolveTradingTab(paramTab));
     const action = (searchParams.get('action') || '').toLowerCase();
-    if (isAuthenticated && action === 'apply-kyc') {
-      setIsKycModalOpen(true);
-    } else if (isAuthenticated && action === 'create-order') {
-      setIsCreateModalOpen(true);
+    if (isAuthenticated && currentDiscordId && action === 'apply-kyc') {
+      setScopedKycModalOpen(createIdentityScoped(currentDiscordId, true));
+    } else if (isAuthenticated && currentDiscordId && action === 'create-order') {
+      setScopedCreateModalOpen(createIdentityScoped(currentDiscordId, true));
     }
-  }, [searchParams, isAuthenticated]);
+  }, [searchParams, isAuthenticated, currentDiscordId]);
 
   const handleWithdrawOffer = async (offerId: string) => {
     if (!window.confirm('Are you sure you want to withdraw this sell offer?')) return;
@@ -314,6 +423,9 @@ export const ExchangeTradingDashboardPage: React.FC = () => {
 
   useEffect(() => {
     loadCatalog();
+    return () => {
+      catalogTrackerRef.current.invalidate();
+    };
   }, [loadCatalog]);
 
   useEffect(() => {
@@ -773,6 +885,7 @@ export const ExchangeTradingDashboardPage: React.FC = () => {
                 onChange={(e) => {
                   setFilterGameId(e.target.value);
                   setFilterCurrencyId('');
+                  setOrdersPage(1);
                 }}
                 style={{
                   width: '100%',
@@ -800,7 +913,10 @@ export const ExchangeTradingDashboardPage: React.FC = () => {
               </label>
               <select
                 value={filterCurrencyId}
-                onChange={(e) => setFilterCurrencyId(e.target.value)}
+                onChange={(e) => {
+                  setFilterCurrencyId(e.target.value);
+                  setOrdersPage(1);
+                }}
                 style={{
                   width: '100%',
                   padding: '9px 12px',
@@ -827,7 +943,10 @@ export const ExchangeTradingDashboardPage: React.FC = () => {
               </label>
               <select
                 value={filterRegionId}
-                onChange={(e) => setFilterRegionId(e.target.value)}
+                onChange={(e) => {
+                  setFilterRegionId(e.target.value);
+                  setOrdersPage(1);
+                }}
                 style={{
                   width: '100%',
                   padding: '9px 12px',
@@ -854,7 +973,10 @@ export const ExchangeTradingDashboardPage: React.FC = () => {
               </label>
               <select
                 value={filterDeliveryMethodId}
-                onChange={(e) => setFilterDeliveryMethodId(e.target.value)}
+                onChange={(e) => {
+                  setFilterDeliveryMethodId(e.target.value);
+                  setOrdersPage(1);
+                }}
                 style={{
                   width: '100%',
                   padding: '9px 12px',
@@ -884,7 +1006,10 @@ export const ExchangeTradingDashboardPage: React.FC = () => {
                   type="number"
                   placeholder="Min"
                   value={filterMinPriceUsd}
-                  onChange={(e) => setFilterMinPriceUsd(e.target.value)}
+                  onChange={(e) => {
+                    setFilterMinPriceUsd(e.target.value);
+                    setOrdersPage(1);
+                  }}
                   style={{
                     width: '50%',
                     padding: '9px 8px',
@@ -900,7 +1025,10 @@ export const ExchangeTradingDashboardPage: React.FC = () => {
                   type="number"
                   placeholder="Max"
                   value={filterMaxPriceUsd}
-                  onChange={(e) => setFilterMaxPriceUsd(e.target.value)}
+                  onChange={(e) => {
+                    setFilterMaxPriceUsd(e.target.value);
+                    setOrdersPage(1);
+                  }}
                   style={{
                     width: '50%',
                     padding: '9px 8px',
@@ -921,7 +1049,10 @@ export const ExchangeTradingDashboardPage: React.FC = () => {
               </label>
               <select
                 value={filterSort}
-                onChange={(e) => setFilterSort(e.target.value)}
+                onChange={(e) => {
+                  setFilterSort(e.target.value);
+                  setOrdersPage(1);
+                }}
                 style={{
                   width: '100%',
                   padding: '9px 12px',
@@ -1187,6 +1318,59 @@ export const ExchangeTradingDashboardPage: React.FC = () => {
                   </div>
                 );
               })}
+            </div>
+          )}
+
+          {ordersTotal > ordersLimit && (
+            <div
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                marginTop: '18px',
+                padding: '12px 16px',
+                backgroundColor: '#13151C',
+                borderRadius: '10px',
+                border: '1px solid #272A37',
+              }}
+            >
+              <button
+                type="button"
+                disabled={ordersPage <= 1}
+                onClick={() => setOrdersPage((p) => Math.max(1, p - 1))}
+                style={{
+                  padding: '7px 14px',
+                  borderRadius: '6px',
+                  border: '1px solid #374151',
+                  backgroundColor: ordersPage <= 1 ? '#18181B' : '#1E202B',
+                  color: ordersPage <= 1 ? '#52525B' : '#E5E7EB',
+                  cursor: ordersPage <= 1 ? 'not-allowed' : 'pointer',
+                  fontWeight: 600,
+                  fontSize: '0.84rem',
+                }}
+              >
+                ← Previous Page
+              </button>
+              <span style={{ fontSize: '0.84rem', color: '#9CA3AF', fontWeight: 600 }}>
+                Page {ordersPage} of {Math.max(1, Math.ceil(ordersTotal / ordersLimit))} ({ordersTotal} total orders)
+              </span>
+              <button
+                type="button"
+                disabled={ordersPage >= Math.ceil(ordersTotal / ordersLimit)}
+                onClick={() => setOrdersPage((p) => p + 1)}
+                style={{
+                  padding: '7px 14px',
+                  borderRadius: '6px',
+                  border: '1px solid #374151',
+                  backgroundColor: ordersPage >= Math.ceil(ordersTotal / ordersLimit) ? '#18181B' : '#1E202B',
+                  color: ordersPage >= Math.ceil(ordersTotal / ordersLimit) ? '#52525B' : '#E5E7EB',
+                  cursor: ordersPage >= Math.ceil(ordersTotal / ordersLimit) ? 'not-allowed' : 'pointer',
+                  fontWeight: 600,
+                  fontSize: '0.84rem',
+                }}
+              >
+                Next Page →
+              </button>
             </div>
           )}
         </div>
@@ -1958,12 +2142,12 @@ export const ExchangeTradingDashboardPage: React.FC = () => {
           onClose={() => setIsCreateModalOpen(false)}
           onCreated={async (newOrder) => {
             setIsCreateModalOpen(false);
+            setActiveTab('my_orders');
             setFeedbackMessage({
               type: 'success',
               text: `Order ${newOrder.orderCode} successfully created!`,
             });
-            await loadMarketplaceOrders();
-            await loadMyOrders();
+            await Promise.all([loadMarketplaceOrders(), loadMyOrders()]);
           }}
         />
       )}
