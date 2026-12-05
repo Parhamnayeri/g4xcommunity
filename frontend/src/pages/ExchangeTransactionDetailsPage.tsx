@@ -151,7 +151,7 @@ export const ExchangeTransactionDetailsPage: React.FC = () => {
       >
         <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem' }}>
           <button
-            onClick={() => navigate('/exchange/dashboard')}
+            onClick={() => navigate('/exchange?section=history')}
             style={{
               background: '#27272A',
               color: '#F4F4F5',
@@ -163,7 +163,7 @@ export const ExchangeTransactionDetailsPage: React.FC = () => {
               cursor: 'pointer',
             }}
           >
-            ← Back to Dashboard
+            ← Back to Transaction History
           </button>
           <span style={{ color: '#71717A' }}>/</span>
           <span style={{ fontSize: '0.85rem', color: '#A1A1AA' }}>Transaction Dossier</span>

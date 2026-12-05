@@ -94,8 +94,10 @@ export function createStagingApp(): express.Application {
   }
 
   const reactPages = [
-    '/', '/rules', '/privacy', '/discord-commands', '/dashboard', '/wallet', '/withdraw', '/profile',
-    '/booster/settings', '/settings', '/advertiser', '/exchange', '/exchange/dashboard', '/exchanger',
+    '/', '/rules', '/privacy', '/discord-commands', '/dashboard', '/wallet', '/withdraw', '/profile', '/profile/kyc',
+    '/booster/settings', '/settings', '/advertiser', '/exchange', '/exchange/dashboard',
+    '/exchange/orders/:id', '/exchange/trades/:tradeId', '/exchange/transactions/:tradeId',
+    '/exchanger', '/exchanger-portal', '/exchange-portal', '/gold-exchange',
     '/orders', '/staff', '/management', '/management/orders', '/KYCreview',
     '/admin', '/management/applications', '/admin/applications', '/admin/games',
     '/admin/discord', '/admin/orders', '/owner', '/owner/orders', '/owner/finance',

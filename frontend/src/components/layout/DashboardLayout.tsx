@@ -116,8 +116,14 @@ export const DashboardLayout: React.FC = () => {
               padding: '0.4rem 0.8rem',
               fontSize: '0.85rem',
               fontWeight: 600,
-              color: location.pathname === '/exchange' ? 'var(--accent-lime)' : 'var(--text-muted)',
-              borderBottom: location.pathname === '/exchange' ? '2px solid var(--accent-lime)' : 'none',
+              color:
+                location.pathname === '/exchange' || location.pathname.startsWith('/exchange/transactions')
+                  ? 'var(--accent-lime)'
+                  : 'var(--text-muted)',
+              borderBottom:
+                location.pathname === '/exchange' || location.pathname.startsWith('/exchange/transactions')
+                  ? '2px solid var(--accent-lime)'
+                  : 'none',
             }}
           >
             Exchange
@@ -128,8 +134,18 @@ export const DashboardLayout: React.FC = () => {
               padding: '0.4rem 0.8rem',
               fontSize: '0.85rem',
               fontWeight: 600,
-              color: location.pathname.startsWith('/exchange/dashboard') || location.pathname.startsWith('/exchange/transactions') ? 'var(--accent-lime)' : 'var(--text-muted)',
-              borderBottom: location.pathname.startsWith('/exchange/dashboard') || location.pathname.startsWith('/exchange/transactions') ? '2px solid var(--accent-lime)' : 'none',
+              color:
+                location.pathname.startsWith('/exchange/dashboard') ||
+                location.pathname.startsWith('/exchange/orders') ||
+                location.pathname.startsWith('/exchange/trades')
+                  ? 'var(--accent-lime)'
+                  : 'var(--text-muted)',
+              borderBottom:
+                location.pathname.startsWith('/exchange/dashboard') ||
+                location.pathname.startsWith('/exchange/orders') ||
+                location.pathname.startsWith('/exchange/trades')
+                  ? '2px solid var(--accent-lime)'
+                  : 'none',
             }}
           >
             📊 Exchange Dashboard

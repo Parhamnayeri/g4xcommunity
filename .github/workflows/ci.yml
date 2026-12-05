@@ -133,6 +133,9 @@ jobs:
       - name: Run site treasury Owner-only security suite
         run: npm run test:treasury-access
 
+      - name: Run Exchange reorganization & trading security suite
+        run: npm run test:exchange:reorg
+
       - name: Run Discord command registry suite
         run: npm run test:discord-commands
 

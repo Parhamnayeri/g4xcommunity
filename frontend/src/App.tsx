@@ -10,10 +10,10 @@ import { DashboardPage } from './pages/DashboardPage';
 import { WithdrawPage } from './pages/WithdrawPage';
 import { AdvertiserPage } from './pages/AdvertiserPage';
 import { WalletPage } from './pages/WalletPage';
-import { ExchangeMarketplacePage } from './pages/ExchangeMarketplacePage';
+import { ExchangeOverviewPage } from './pages/ExchangeOverviewPage';
+import { ExchangeTradingDashboardPage } from './pages/ExchangeTradingDashboardPage';
 import { ExchangeBuyOrderDetailPage } from './pages/ExchangeBuyOrderDetailPage';
 import { ExchangeTradeDetailPage } from './pages/ExchangeTradeDetailPage';
-import { ExchangeUserDashboardPage } from './pages/ExchangeUserDashboardPage';
 import { ExchangeTransactionDetailsPage } from './pages/ExchangeTransactionDetailsPage';
 import { ApplicationsWorkspace, GamesWorkspace, ChannelsWorkspace } from './components/admin/NativeAdminModules';
 
@@ -52,15 +52,15 @@ export const App: React.FC = () => {
             <Route path="/booster/settings" element={<RouteErrorBoundary routeName="Booster Settings"><BoosterSettingsPage /></RouteErrorBoundary>} />
             <Route path="/settings" element={<RouteErrorBoundary routeName="Settings"><BoosterSettingsPage /></RouteErrorBoundary>} />
             <Route path="/advertiser" element={<RouteErrorBoundary routeName="Advertiser"><AdvertiserPage /></RouteErrorBoundary>} />
-            <Route path="/exchange" element={<RouteErrorBoundary routeName="Exchange Marketplace"><ExchangeMarketplacePage /></RouteErrorBoundary>} />
-            <Route path="/exchange/dashboard" element={<RouteErrorBoundary routeName="Exchange Dashboard"><ExchangeUserDashboardPage /></RouteErrorBoundary>} />
+            <Route path="/exchange" element={<RouteErrorBoundary routeName="Exchange Overview"><ExchangeOverviewPage /></RouteErrorBoundary>} />
+            <Route path="/exchange/dashboard" element={<RouteErrorBoundary routeName="Exchange Trading Dashboard"><ExchangeTradingDashboardPage /></RouteErrorBoundary>} />
             <Route path="/exchange/orders/:id" element={<RouteErrorBoundary routeName="Exchange Order Details"><ExchangeBuyOrderDetailPage /></RouteErrorBoundary>} />
             <Route path="/exchange/trades/:tradeId" element={<RouteErrorBoundary routeName="Exchange Trade Details"><ExchangeTradeDetailPage /></RouteErrorBoundary>} />
             <Route path="/exchange/transactions/:tradeId" element={<RouteErrorBoundary routeName="Exchange Transaction Details"><ExchangeTransactionDetailsPage /></RouteErrorBoundary>} />
-            <Route path="/exchanger" element={<Navigate to="/exchange" replace />} />
-            <Route path="/exchanger-portal" element={<Navigate to="/exchange" replace />} />
-            <Route path="/exchange-portal" element={<Navigate to="/exchange" replace />} />
-            <Route path="/gold-exchange" element={<Navigate to="/exchange" replace />} />
+            <Route path="/exchanger" element={<Navigate to="/exchange/dashboard" replace />} />
+            <Route path="/exchanger-portal" element={<Navigate to="/exchange/dashboard" replace />} />
+            <Route path="/exchange-portal" element={<Navigate to="/exchange/dashboard" replace />} />
+            <Route path="/gold-exchange" element={<Navigate to="/exchange/dashboard" replace />} />
 
             {/* Operations Routes — Website Phase 7 */}
             <Route path="/orders" element={<RouteErrorBoundary routeName="Order Management"><ManagementPage defaultTab="orders" /></RouteErrorBoundary>} />

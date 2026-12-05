@@ -1,7 +1,9 @@
 /**
- * frontend/src/pages/ExchangeMarketplacePage.tsx
+ * frontend/src/pages/ExchangeTradingDashboardPage.tsx
  *
- * G4X In-Game Currency & Items Exchange Marketplace (Phase 3).
+ * Canonical Route: /exchange/dashboard
+ * Page Title: Exchange Trading Dashboard
+ * G4X In-Game Currency & Items Exchange — Operational Marketplace & Trading Workspace.
  *
  * Studio Dark Theme:
  *  - Primary dark background: #09090B / #13151C / #1E202B
@@ -18,8 +20,8 @@
  *  - Embedded legacy WoW Gold & P2P tab for full backward compatibility
  */
 
-import React, { useState, useEffect, useCallback, useMemo } from 'react';
-import { useNavigate, Link } from 'react-router-dom';
+import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
+import { useNavigate, Link, useSearchParams } from 'react-router-dom';
 import { useAuth } from '../hooks/useAuth';
 import {
   ExchangeBuyOrderItem,
@@ -45,14 +47,31 @@ import {
   withdrawSellOffer,
 } from '../services/exchangeMarketplace';
 
-export const ExchangeMarketplacePage: React.FC = () => {
+import {
+  TradingDashboardTab,
+  TERMINAL_TRADE_STATUSES,
+  resolveTradingTab,
+  ExchangeRequestTracker,
+} from '../utils/exchangeStateGuard';
+
+export const ExchangeTradingDashboardPage: React.FC = () => {
   const navigate = useNavigate();
-  const { status, hasRole } = useAuth();
+  const [searchParams, setSearchParams] = useSearchParams();
+  const { user, status, hasRole } = useAuth();
   const isAuthenticated = status === 'authenticated';
+  const currentDiscordId = isAuthenticated && user?.discordId ? user.discordId : null;
   const hasPrivilegedBuyerRole = hasRole('staff', 'management', 'manager', 'admin', 'owner');
 
+  const requestTrackerRef = useRef<ExchangeRequestTracker>(new ExchangeRequestTracker());
+  const userReqGenRef = useRef<number>(0);
+  const activeUserIdRef = useRef<string | null>(currentDiscordId);
+  void requestTrackerRef;
+
   // Navigation Tabs
-  const [activeTab, setActiveTab] = useState<'marketplace' | 'my_orders' | 'my_offers' | 'my_trades'>('marketplace');
+  const [activeTab, setActiveTabState] = useState<TradingDashboardTab>(() =>
+    resolveTradingTab(searchParams.get('tab'))
+  );
+  const [showClosedTrades, setShowClosedTrades] = useState(false);
 
   // Phase 4 State
   const [myOffers, setMyOffers] = useState<ExchangeSellOfferItem[]>([]);
@@ -113,18 +132,37 @@ export const ExchangeMarketplacePage: React.FC = () => {
     }
   }, []);
 
+  const setActiveTab = useCallback(
+    (tab: TradingDashboardTab) => {
+      setActiveTabState(tab);
+      const next = new URLSearchParams(searchParams);
+      if (tab === 'marketplace') {
+        next.delete('tab');
+      } else {
+        next.set('tab', tab);
+      }
+      setSearchParams(next, { replace: true });
+    },
+    [searchParams, setSearchParams]
+  );
+
   const loadEligibility = useCallback(async () => {
-    if (!isAuthenticated) {
+    const reqUserId = currentDiscordId;
+    const gen = userReqGenRef.current;
+    if (!reqUserId) {
       setEligibility(null);
       return;
     }
     try {
       const data = await fetchExchangeEligibility();
+      if (gen !== userReqGenRef.current || activeUserIdRef.current !== reqUserId) return;
       setEligibility(data);
     } catch (err) {
+      if (gen !== userReqGenRef.current || activeUserIdRef.current !== reqUserId) return;
       console.error('Failed to load exchange eligibility:', err);
+      setEligibility(null);
     }
-  }, [isAuthenticated]);
+  }, [currentDiscordId]);
 
   const loadMarketplaceOrders = useCallback(async () => {
     setOrdersLoading(true);
@@ -163,49 +201,106 @@ export const ExchangeMarketplacePage: React.FC = () => {
   ]);
 
   const loadMyOrders = useCallback(async () => {
-    if (!isAuthenticated) return;
+    const reqUserId = currentDiscordId;
+    const gen = userReqGenRef.current;
+    if (!reqUserId) {
+      setMyOrders([]);
+      return;
+    }
     setMyOrdersLoading(true);
     try {
       const res = await fetchMyBuyOrders({
         status: myOrdersStatusFilter !== 'ALL' ? myOrdersStatusFilter : undefined,
       });
+      if (gen !== userReqGenRef.current || activeUserIdRef.current !== reqUserId) return;
       setMyOrders(res.orders || []);
     } catch (err) {
+      if (gen !== userReqGenRef.current || activeUserIdRef.current !== reqUserId) return;
       console.error('Failed to load my buy orders:', err);
     } finally {
-      setMyOrdersLoading(false);
+      if (gen === userReqGenRef.current && activeUserIdRef.current === reqUserId) {
+        setMyOrdersLoading(false);
+      }
     }
-  }, [isAuthenticated, myOrdersStatusFilter]);
+  }, [currentDiscordId, myOrdersStatusFilter]);
 
   const loadMyOffers = useCallback(async () => {
-    if (!isAuthenticated) return;
+    const reqUserId = currentDiscordId;
+    const gen = userReqGenRef.current;
+    if (!reqUserId) {
+      setMyOffers([]);
+      return;
+    }
     try {
       setMyOffersLoading(true);
       const res = await fetchMySellOffers();
+      if (gen !== userReqGenRef.current || activeUserIdRef.current !== reqUserId) return;
       if (res && res.offers) {
         setMyOffers(res.offers);
       }
     } catch (err: any) {
+      if (gen !== userReqGenRef.current || activeUserIdRef.current !== reqUserId) return;
       console.error('Failed to load my sell offers:', err);
     } finally {
-      setMyOffersLoading(false);
+      if (gen === userReqGenRef.current && activeUserIdRef.current === reqUserId) {
+        setMyOffersLoading(false);
+      }
     }
-  }, [isAuthenticated]);
+  }, [currentDiscordId]);
 
   const loadMyTrades = useCallback(async () => {
-    if (!isAuthenticated) return;
+    const reqUserId = currentDiscordId;
+    const gen = userReqGenRef.current;
+    if (!reqUserId) {
+      setMyTrades([]);
+      return;
+    }
     try {
       setMyTradesLoading(true);
       const res = await fetchTrades();
+      if (gen !== userReqGenRef.current || activeUserIdRef.current !== reqUserId) return;
       if (res && res.trades) {
         setMyTrades(res.trades);
       }
     } catch (err: any) {
-      console.error('Failed to load my trades:', err);
+      if (gen !== userReqGenRef.current || activeUserIdRef.current !== reqUserId) return;
+      console.error('Failed to load active trades:', err);
     } finally {
-      setMyTradesLoading(false);
+      if (gen === userReqGenRef.current && activeUserIdRef.current === reqUserId) {
+        setMyTradesLoading(false);
+      }
     }
-  }, [isAuthenticated]);
+  }, [currentDiscordId]);
+
+  // Clear user-scoped state cleanly on logout or account switch
+  useEffect(() => {
+    if (activeUserIdRef.current !== currentDiscordId) {
+      userReqGenRef.current += 1;
+      activeUserIdRef.current = currentDiscordId;
+      setEligibility(null);
+      setMyOrders([]);
+      setMyOffers([]);
+      setMyTrades([]);
+      setSelectedOrderDetails(null);
+      setIsCreateModalOpen(false);
+      setIsKycModalOpen(false);
+      setFeedbackMessage(null);
+    }
+  }, [currentDiscordId]);
+
+  // Sync URL ?tab= and ?action= query parameters
+  useEffect(() => {
+    const paramTab = searchParams.get('tab');
+    if (paramTab) {
+      setActiveTabState(resolveTradingTab(paramTab));
+    }
+    const action = (searchParams.get('action') || '').toLowerCase();
+    if (isAuthenticated && action === 'apply-kyc') {
+      setIsKycModalOpen(true);
+    } else if (isAuthenticated && action === 'create-order') {
+      setIsCreateModalOpen(true);
+    }
+  }, [searchParams, isAuthenticated]);
 
   const handleWithdrawOffer = async (offerId: string) => {
     if (!window.confirm('Are you sure you want to withdraw this sell offer?')) return;
@@ -232,7 +327,7 @@ export const ExchangeMarketplacePage: React.FC = () => {
       loadMyOrders();
     } else if (activeTab === 'my_offers') {
       loadMyOffers();
-    } else if (activeTab === 'my_trades') {
+    } else if (activeTab === 'active_trades') {
       loadMyTrades();
     }
   }, [activeTab, loadMarketplaceOrders, loadMyOrders, loadMyOffers, loadMyTrades]);
@@ -347,64 +442,84 @@ export const ExchangeMarketplacePage: React.FC = () => {
                   border: '1px solid rgba(250, 204, 21, 0.3)',
                 }}
               >
-                G4X EXCHANGE MARKETPLACE
+                G4X EXCHANGE TRADING DASHBOARD
               </span>
               <span style={{ color: '#4B5563' }}>•</span>
               <span style={{ fontSize: '0.8rem', color: '#9CA3AF' }}>MULTI-GAME PRECISION ENGINE</span>
             </div>
             <h1 style={{ margin: '0 0 8px 0', fontSize: '2.1rem', fontWeight: 800, color: '#FFFFFF', letterSpacing: '-0.02em' }}>
-              In-Game Currency &amp; Items Exchange
+              Exchange Trading Dashboard
             </h1>
             <p style={{ margin: 0, color: '#9CA3AF', fontSize: '0.95rem', maxWidth: '780px', lineHeight: 1.6 }}>
-              Browse active buy orders from verified community Exchangers across World of Warcraft, Path of Exile, Diablo IV, and more.
+              Browse live Marketplace Buy Orders, post buy requests, submit sell offers, and manage active P2P currency trades.
               Transparent pricing, exact integer settlement, and zero hidden platform slippage.
             </p>
           </div>
 
-          {/* Action Button */}
+          {/* Action Buttons */}
           <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: '8px' }}>
-            {eligibility?.canCreateBuyOrder || (hasPrivilegedBuyerRole && !eligibility?.isSuspended) ? (
-              <button
-                onClick={() => setIsCreateModalOpen(true)}
+            <div style={{ display: 'flex', gap: '10px', flexWrap: 'wrap', justifyContent: 'flex-end' }}>
+              <Link
+                to="/exchange"
                 style={{
-                  backgroundColor: '#FACC15',
-                  color: '#09090B',
-                  fontWeight: 700,
-                  fontSize: '0.95rem',
-                  padding: '12px 24px',
-                  borderRadius: '8px',
-                  border: 'none',
-                  cursor: 'pointer',
-                  display: 'flex',
-                  alignItems: 'center',
-                  gap: '8px',
-                  boxShadow: '0 4px 14px rgba(250, 204, 21, 0.35)',
-                  transition: 'all 0.15s ease-in-out',
-                }}
-              >
-                <span style={{ fontSize: '1.2rem', lineHeight: 1 }}>+</span> Buy Game Currency (Create Order)
-              </button>
-            ) : (
-              <button
-                onClick={() => setIsKycModalOpen(true)}
-                style={{
-                  backgroundColor: '#8B5CF6',
-                  color: '#FFFFFF',
+                  backgroundColor: '#1E202B',
+                  color: '#E5E7EB',
                   fontWeight: 600,
                   fontSize: '0.9rem',
-                  padding: '12px 20px',
+                  padding: '12px 16px',
                   borderRadius: '8px',
-                  border: 'none',
-                  cursor: 'pointer',
-                  display: 'flex',
+                  border: '1px solid #374151',
+                  textDecoration: 'none',
+                  display: 'inline-flex',
                   alignItems: 'center',
-                  gap: '8px',
-                  boxShadow: '0 4px 14px rgba(139, 92, 246, 0.35)',
+                  gap: '6px',
                 }}
               >
-                🛡️ Apply for Exchanger Role
-              </button>
-            )}
+                ← Exchange Overview
+              </Link>
+              {eligibility?.canCreateBuyOrder || (hasPrivilegedBuyerRole && !eligibility?.isSuspended) ? (
+                <button
+                  onClick={() => setIsCreateModalOpen(true)}
+                  style={{
+                    backgroundColor: '#FACC15',
+                    color: '#09090B',
+                    fontWeight: 700,
+                    fontSize: '0.95rem',
+                    padding: '12px 24px',
+                    borderRadius: '8px',
+                    border: 'none',
+                    cursor: 'pointer',
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: '8px',
+                    boxShadow: '0 4px 14px rgba(250, 204, 21, 0.35)',
+                    transition: 'all 0.15s ease-in-out',
+                  }}
+                >
+                  <span style={{ fontSize: '1.2rem', lineHeight: 1 }}>+</span> Create Buy Order
+                </button>
+              ) : (
+                <button
+                  onClick={() => setIsKycModalOpen(true)}
+                  style={{
+                    backgroundColor: '#8B5CF6',
+                    color: '#FFFFFF',
+                    fontWeight: 600,
+                    fontSize: '0.9rem',
+                    padding: '12px 20px',
+                    borderRadius: '8px',
+                    border: 'none',
+                    cursor: 'pointer',
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: '8px',
+                    boxShadow: '0 4px 14px rgba(139, 92, 246, 0.35)',
+                  }}
+                >
+                  🛡️ Apply for Exchanger Role
+                </button>
+              )}
+            </div>
             <span style={{ fontSize: '0.75rem', color: '#6B7280' }}>
               {eligibility?.canCreateBuyOrder || (hasPrivilegedBuyerRole && !eligibility?.isSuspended)
                 ? (eligibility?.hasPrivilegedBuyerRole || hasPrivilegedBuyerRole) && !eligibility?.hasExchangerRole
@@ -525,6 +640,7 @@ export const ExchangeMarketplacePage: React.FC = () => {
           gap: '12px',
           borderBottom: '1px solid #272A37',
           marginBottom: '24px',
+          flexWrap: 'wrap',
         }}
       >
         <button
@@ -540,7 +656,7 @@ export const ExchangeMarketplacePage: React.FC = () => {
             fontSize: '0.95rem',
           }}
         >
-          Marketplace Buy Orders ({ordersTotal})
+          Marketplace ({ordersTotal})
         </button>
 
         {isAuthenticated && (
@@ -578,30 +694,31 @@ export const ExchangeMarketplacePage: React.FC = () => {
             </button>
 
             <button
-              onClick={() => setActiveTab('my_trades')}
+              onClick={() => setActiveTab('active_trades')}
               style={{
                 padding: '12px 20px',
                 background: 'none',
                 border: 'none',
-                borderBottom: activeTab === 'my_trades' ? '3px solid #FACC15' : '3px solid transparent',
-                color: activeTab === 'my_trades' ? '#FACC15' : '#9CA3AF',
-                fontWeight: activeTab === 'my_trades' ? 700 : 500,
+                borderBottom: activeTab === 'active_trades' ? '3px solid #FACC15' : '3px solid transparent',
+                color: activeTab === 'active_trades' ? '#FACC15' : '#9CA3AF',
+                fontWeight: activeTab === 'active_trades' ? 700 : 500,
                 cursor: 'pointer',
                 fontSize: '0.95rem',
               }}
             >
-              My Trades ({myTrades.length})
+              Active Trades ({myTrades.filter((t) => !TERMINAL_TRADE_STATUSES.has(t.status)).length})
             </button>
           </>
         )}
 
         <Link
-          to="/exchange/dashboard"
+          to="/exchange?section=history"
           style={{
             marginLeft: 'auto',
             padding: '8px 16px',
-            backgroundColor: '#3B82F6',
-            color: '#FFFFFF',
+            backgroundColor: '#1E202B',
+            color: '#E5E7EB',
+            border: '1px solid #374151',
             borderRadius: '6px',
             fontWeight: 700,
             fontSize: '0.85rem',
@@ -612,7 +729,7 @@ export const ExchangeMarketplacePage: React.FC = () => {
             alignSelf: 'center',
           }}
         >
-          📊 Unified Dashboard &amp; Dossiers →
+          📜 Transaction History →
         </Link>
       </div>
 
@@ -621,6 +738,17 @@ export const ExchangeMarketplacePage: React.FC = () => {
           ───────────────────────────────────────────────────────────────────────── */}
       {activeTab === 'marketplace' && (
         <div>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '14px', flexWrap: 'wrap', gap: '8px' }}>
+            <div>
+              <h2 style={{ margin: 0, fontSize: '1.25rem', fontWeight: 800, color: '#FFFFFF' }}>
+                Marketplace Buy Orders
+              </h2>
+              <p style={{ margin: '3px 0 0 0', fontSize: '0.84rem', color: '#9CA3AF' }}>
+                Select an active buyer request to inspect pricing terms and submit your sell offer.
+              </p>
+            </div>
+          </div>
+
           {/* Filter Bar */}
           <div
             style={{
@@ -1327,7 +1455,23 @@ export const ExchangeMarketplacePage: React.FC = () => {
             <div style={{ textAlign: 'center', padding: '40px', color: '#FACC15' }}>Loading your sell offers...</div>
           ) : myOffers.length === 0 ? (
             <div style={{ textAlign: 'center', padding: '40px', color: '#9CA3AF', backgroundColor: '#1E202B', borderRadius: '8px' }}>
-              You have not submitted any sell offers yet. Browse Marketplace Buy Orders to sell in-game currency or items.
+              <p style={{ margin: '0 0 12px 0' }}>
+                You have not submitted any sell offers yet. Browse Marketplace Buy Orders to sell in-game currency or items.
+              </p>
+              <button
+                type="button"
+                onClick={() => setActiveTab('marketplace')}
+                style={{
+                  background: 'none',
+                  border: 'none',
+                  color: '#FACC15',
+                  fontWeight: 700,
+                  cursor: 'pointer',
+                  fontSize: '0.88rem',
+                }}
+              >
+                Browse Marketplace Buy Orders →
+              </button>
             </div>
           ) : (
             <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
@@ -1443,124 +1587,174 @@ export const ExchangeMarketplacePage: React.FC = () => {
       )}
 
       {/* ─────────────────────────────────────────────────────────────────────────
-          TAB: MY TRADES
+          TAB: ACTIVE TRADES
           ───────────────────────────────────────────────────────────────────────── */}
-      {activeTab === 'my_trades' && (
-        <div style={{ backgroundColor: '#13151C', borderRadius: '12px', border: '1px solid #272A37', padding: '24px' }}>
-          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '20px' }}>
-            <div>
-              <h2 style={{ fontSize: '1.3rem', fontWeight: 800, color: '#FFFFFF', margin: 0 }}>
-                My Exchange Trades
-              </h2>
-              <p style={{ fontSize: '0.85rem', color: '#9CA3AF', margin: '4px 0 0 0' }}>
-                All active and completed trades where you are the buyer or seller.
-              </p>
-            </div>
-            <button
-              onClick={loadMyTrades}
-              disabled={myTradesLoading}
-              style={{ padding: '6px 14px', backgroundColor: '#1E202B', color: '#D1D5DB', border: '1px solid #374151', borderRadius: '6px', fontSize: '0.8rem', cursor: 'pointer' }}
-            >
-              {myTradesLoading ? 'Refreshing...' : '↻ Refresh'}
-            </button>
-          </div>
+      {activeTab === 'active_trades' && (() => {
+        const ongoingTrades = myTrades.filter((t) => !TERMINAL_TRADE_STATUSES.has(t.status));
+        const displayedTrades = showClosedTrades ? myTrades : ongoingTrades;
 
-          {myTradesLoading ? (
-            <div style={{ textAlign: 'center', padding: '40px', color: '#FACC15' }}>Loading your trades...</div>
-          ) : myTrades.length === 0 ? (
-            <div style={{ textAlign: 'center', padding: '40px', color: '#9CA3AF', backgroundColor: '#1E202B', borderRadius: '8px' }}>
-              No trades found. Accept an offer on your buy order or submit a sell offer to start trading.
+        return (
+          <div style={{ backgroundColor: '#13151C', borderRadius: '12px', border: '1px solid #272A37', padding: '24px' }}>
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '20px', flexWrap: 'wrap', gap: '12px' }}>
+              <div>
+                <h2 style={{ fontSize: '1.3rem', fontWeight: 800, color: '#FFFFFF', margin: 0 }}>
+                  Active Trades
+                </h2>
+                <p style={{ fontSize: '0.85rem', color: '#9CA3AF', margin: '4px 0 0 0' }}>
+                  Ongoing buyer &amp; seller P2P trades requiring payment, delivery, or confirmation. Historical settled trades live in{' '}
+                  <Link to="/exchange?section=history" style={{ color: '#FACC15', textDecoration: 'none', fontWeight: 600 }}>
+                    Transaction History →
+                  </Link>
+                </p>
+              </div>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
+                <button
+                  type="button"
+                  onClick={() => setShowClosedTrades((v) => !v)}
+                  style={{
+                    padding: '6px 12px',
+                    backgroundColor: showClosedTrades ? 'rgba(250, 204, 21, 0.14)' : '#1E202B',
+                    color: showClosedTrades ? '#FACC15' : '#D1D5DB',
+                    border: '1px solid #374151',
+                    borderRadius: '6px',
+                    fontSize: '0.8rem',
+                    fontWeight: 600,
+                    cursor: 'pointer',
+                  }}
+                >
+                  {showClosedTrades ? `Showing All (${myTrades.length})` : `Active Only (${ongoingTrades.length})`}
+                </button>
+                <button
+                  onClick={loadMyTrades}
+                  disabled={myTradesLoading}
+                  style={{ padding: '6px 14px', backgroundColor: '#1E202B', color: '#D1D5DB', border: '1px solid #374151', borderRadius: '6px', fontSize: '0.8rem', cursor: 'pointer' }}
+                >
+                  {myTradesLoading ? 'Refreshing...' : '↻ Refresh'}
+                </button>
+              </div>
             </div>
-          ) : (
-            <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
-              {myTrades.map((t) => {
-                const multBig = BigInt(t.unitMultiplierSnapshot || '1');
-                const units = (BigInt(t.quantityBaseUnits) / multBig).toString();
-                const totalUsd = (t.grossValueCents / 100).toFixed(2);
 
-                return (
-                  <div
-                    key={t.id}
+            {myTradesLoading ? (
+              <div style={{ textAlign: 'center', padding: '40px', color: '#FACC15' }}>Loading active trades...</div>
+            ) : displayedTrades.length === 0 ? (
+              <div style={{ textAlign: 'center', padding: '40px', color: '#9CA3AF', backgroundColor: '#1E202B', borderRadius: '8px' }}>
+                <p style={{ margin: '0 0 12px 0' }}>
+                  No active trades found right now. Accept an offer on your buy order or submit a sell offer on Marketplace Buy Orders to start trading.
+                </p>
+                <div style={{ display: 'flex', gap: '14px', justifyContent: 'center', flexWrap: 'wrap' }}>
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab('marketplace')}
                     style={{
-                      backgroundColor: '#1E202B',
-                      borderRadius: '10px',
-                      padding: '16px',
-                      border: '1px solid #272A37',
-                      display: 'flex',
-                      alignItems: 'center',
-                      justifyContent: 'space-between',
-                      flexWrap: 'wrap',
-                      gap: '16px',
+                      background: 'none',
+                      border: 'none',
+                      color: '#FACC15',
+                      fontWeight: 700,
+                      cursor: 'pointer',
+                      fontSize: '0.88rem',
                     }}
                   >
-                    <div>
-                      <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginBottom: '6px' }}>
-                        <span style={{ fontWeight: 800, color: '#FFFFFF', fontSize: '1rem' }}>
-                          {t.tradeCode}
-                        </span>
-                        <span
+                    Browse Marketplace Buy Orders →
+                  </button>
+                  <Link
+                    to="/exchange?section=history"
+                    style={{ color: '#38BDF8', fontWeight: 600, textDecoration: 'none', fontSize: '0.88rem' }}
+                  >
+                    View Transaction History →
+                  </Link>
+                </div>
+              </div>
+            ) : (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
+                {displayedTrades.map((t) => {
+                  const multBig = BigInt(t.unitMultiplierSnapshot || '1');
+                  const units = (BigInt(t.quantityBaseUnits) / multBig).toString();
+                  const totalUsd = (t.grossValueCents / 100).toFixed(2);
+
+                  return (
+                    <div
+                      key={t.id}
+                      style={{
+                        backgroundColor: '#1E202B',
+                        borderRadius: '10px',
+                        padding: '16px',
+                        border: '1px solid #272A37',
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'space-between',
+                        flexWrap: 'wrap',
+                        gap: '16px',
+                      }}
+                    >
+                      <div>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginBottom: '6px' }}>
+                          <span style={{ fontWeight: 800, color: '#FFFFFF', fontSize: '1rem' }}>
+                            {t.tradeCode}
+                          </span>
+                          <span
+                            style={{
+                              padding: '2px 8px',
+                              borderRadius: '4px',
+                              fontSize: '0.75rem',
+                              fontWeight: 700,
+                              backgroundColor:
+                                t.status === 'AWAITING_PAYMENT'
+                                  ? 'rgba(250, 204, 21, 0.15)'
+                                  : t.status === 'COMPLETED'
+                                  ? 'rgba(16, 185, 129, 0.15)'
+                                  : 'rgba(239, 68, 68, 0.15)',
+                              color:
+                                t.status === 'AWAITING_PAYMENT'
+                                  ? '#FACC15'
+                                  : t.status === 'COMPLETED'
+                                  ? '#10B981'
+                                  : '#EF4444',
+                            }}
+                          >
+                            {t.status}
+                          </span>
+                        </div>
+                        <div style={{ fontSize: '0.85rem', color: '#D1D5DB' }}>
+                          {t.game?.name} • {t.currency?.name} ({units} {t.unitLabelSnapshot}s)
+                        </div>
+                        <div style={{ fontSize: '0.75rem', color: '#6B7280', marginTop: '4px' }}>
+                          Order: {t.buyOrder?.orderCode || ''} • Created: {new Date(t.createdAt).toLocaleString()}
+                        </div>
+                      </div>
+
+                      <div style={{ display: 'flex', alignItems: 'center', gap: '16px' }}>
+                        <div style={{ textAlign: 'right' }}>
+                          <div style={{ fontSize: '1.2rem', fontWeight: 800, color: '#10B981' }}>
+                            ${totalUsd}
+                          </div>
+                          <div style={{ fontSize: '0.75rem', color: '#6B7280' }}>
+                            Gross Total
+                          </div>
+                        </div>
+
+                        <Link
+                          to={`/exchange/trades/${t.id}`}
                           style={{
-                            padding: '2px 8px',
-                            borderRadius: '4px',
-                            fontSize: '0.75rem',
+                            padding: '8px 16px',
+                            backgroundColor: '#FACC15',
+                            color: '#000000',
+                            borderRadius: '6px',
+                            textDecoration: 'none',
                             fontWeight: 700,
-                            backgroundColor:
-                              t.status === 'AWAITING_PAYMENT'
-                                ? 'rgba(250, 204, 21, 0.15)'
-                                : t.status === 'COMPLETED'
-                                ? 'rgba(16, 185, 129, 0.15)'
-                                : 'rgba(239, 68, 68, 0.15)',
-                            color:
-                              t.status === 'AWAITING_PAYMENT'
-                                ? '#FACC15'
-                                : t.status === 'COMPLETED'
-                                ? '#10B981'
-                                : '#EF4444',
+                            fontSize: '0.85rem',
                           }}
                         >
-                          {t.status}
-                        </span>
-                      </div>
-                      <div style={{ fontSize: '0.85rem', color: '#D1D5DB' }}>
-                        {t.game?.name} • {t.currency?.name} ({units} {t.unitLabelSnapshot}s)
-                      </div>
-                      <div style={{ fontSize: '0.75rem', color: '#6B7280', marginTop: '4px' }}>
-                        Order: {t.buyOrder?.orderCode || ''} • Created: {new Date(t.createdAt).toLocaleString()}
+                          Trade Details →
+                        </Link>
                       </div>
                     </div>
-
-                    <div style={{ display: 'flex', alignItems: 'center', gap: '16px' }}>
-                      <div style={{ textAlign: 'right' }}>
-                        <div style={{ fontSize: '1.2rem', fontWeight: 800, color: '#10B981' }}>
-                          ${totalUsd}
-                        </div>
-                        <div style={{ fontSize: '0.75rem', color: '#6B7280' }}>
-                          Gross Total
-                        </div>
-                      </div>
-
-                      <Link
-                        to={`/exchange/trades/${t.id}`}
-                        style={{
-                          padding: '8px 16px',
-                          backgroundColor: '#FACC15',
-                          color: '#000000',
-                          borderRadius: '6px',
-                          textDecoration: 'none',
-                          fontWeight: 700,
-                          fontSize: '0.85rem',
-                        }}
-                      >
-                        Trade Details →
-                      </Link>
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
-          )}
-        </div>
-      )}
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        );
+      })()}
 
       {/* ─────────────────────────────────────────────────────────────────────────
           ORDER DETAILS MODAL (WITH PRICING CALCULATOR PREVIEW)

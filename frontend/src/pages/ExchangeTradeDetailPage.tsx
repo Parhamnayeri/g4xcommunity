@@ -455,10 +455,10 @@ export const ExchangeTradeDetailPage: React.FC = () => {
           <h2 style={{ color: '#EF4444', marginBottom: '12px' }}>Trade Not Found</h2>
           <p style={{ color: '#9CA3AF', marginBottom: '20px' }}>{error || 'The requested trade does not exist or you do not have permission to view it.'}</p>
           <button
-            onClick={() => navigate('/exchange')}
+            onClick={() => navigate('/exchange/dashboard')}
             style={{ padding: '10px 20px', backgroundColor: '#FACC15', color: '#000', fontWeight: 700, borderRadius: '8px', border: 'none', cursor: 'pointer' }}
           >
-            ← Back to Marketplace
+            ← Back to Trading Dashboard
           </button>
         </div>
       </div>
@@ -518,12 +518,12 @@ export const ExchangeTradeDetailPage: React.FC = () => {
         <div style={{ marginBottom: '24px', display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '12px' }}>
           <div>
             <div style={{ display: 'flex', gap: '12px', alignItems: 'center', marginBottom: '8px' }}>
-              <Link to="/exchange" style={{ color: '#9CA3AF', textDecoration: 'none', fontSize: '0.9rem', display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
-                <span>←</span> Marketplace
+              <Link to="/exchange/dashboard" style={{ color: '#9CA3AF', textDecoration: 'none', fontSize: '0.9rem', display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
+                <span>←</span> Trading Dashboard
               </Link>
               <span style={{ color: '#4B5563' }}>•</span>
-              <Link to="/exchange/dashboard" style={{ color: '#3B82F6', textDecoration: 'none', fontSize: '0.9rem', display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
-                📊 Exchange Dashboard
+              <Link to="/exchange" style={{ color: '#3B82F6', textDecoration: 'none', fontSize: '0.9rem', display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
+                📊 Exchange Overview
               </Link>
             </div>
             <div style={{ display: 'flex', alignItems: 'center', gap: '12px', flexWrap: 'wrap' }}>

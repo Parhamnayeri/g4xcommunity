@@ -278,10 +278,10 @@ export const ExchangeBuyOrderDetailPage: React.FC = () => {
           <h2 style={{ color: '#EF4444', marginBottom: '12px' }}>Order Not Found</h2>
           <p style={{ color: '#9CA3AF', marginBottom: '20px' }}>{error || 'The requested buy order does not exist or has been removed.'}</p>
           <button
-            onClick={() => navigate('/exchange')}
+            onClick={() => navigate('/exchange/dashboard')}
             style={{ padding: '10px 20px', backgroundColor: '#FACC15', color: '#000', fontWeight: 700, borderRadius: '8px', border: 'none', cursor: 'pointer' }}
           >
-            ← Back to Marketplace
+            ← Back to Trading Dashboard
           </button>
         </div>
       </div>
@@ -304,8 +304,8 @@ export const ExchangeBuyOrderDetailPage: React.FC = () => {
         {/* Back Link & Header */}
         <div style={{ marginBottom: '24px', display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '12px' }}>
           <div>
-            <Link to="/exchange" style={{ color: '#9CA3AF', textDecoration: 'none', fontSize: '0.9rem', display: 'inline-flex', alignItems: 'center', gap: '6px', marginBottom: '8px' }}>
-              <span>←</span> Back to Exchange Marketplace
+            <Link to="/exchange/dashboard" style={{ color: '#9CA3AF', textDecoration: 'none', fontSize: '0.9rem', display: 'inline-flex', alignItems: 'center', gap: '6px', marginBottom: '8px' }}>
+              <span>←</span> Back to Exchange Trading Dashboard
             </Link>
             <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
               <h1 style={{ fontSize: '1.8rem', fontWeight: 800, color: '#FFFFFF', margin: 0 }}>

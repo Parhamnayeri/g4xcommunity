@@ -83,11 +83,30 @@ export const Header: React.FC = () => {
             style={{
               fontSize: '0.92rem',
               fontWeight: 600,
-              color: isNavActive('/exchange') ? 'var(--accent-lime)' : 'var(--text-muted)',
+              color:
+                isNavActive('/exchange') || location.pathname.startsWith('/exchange/transactions')
+                  ? 'var(--accent-lime)'
+                  : 'var(--text-muted)',
               transition: 'color var(--transition-fast)',
             }}
           >
             Exchange
+          </Link>
+          <Link
+            to="/exchange/dashboard"
+            style={{
+              fontSize: '0.92rem',
+              fontWeight: 600,
+              color:
+                location.pathname.startsWith('/exchange/dashboard') ||
+                location.pathname.startsWith('/exchange/orders') ||
+                location.pathname.startsWith('/exchange/trades')
+                  ? 'var(--accent-lime)'
+                  : 'var(--text-muted)',
+              transition: 'color var(--transition-fast)',
+            }}
+          >
+            Exchange Dashboard
           </Link>
           <Link
             to="/rules"

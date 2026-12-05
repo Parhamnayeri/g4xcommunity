@@ -135,7 +135,7 @@ export const LandingPage: React.FC = () => {
                 Book a Boost
               </Button>
             </a>
-            <Link to="/exchange" style={{ textDecoration: 'none' }}>
+            <Link to="/exchange/dashboard" style={{ textDecoration: 'none' }}>
               <Button
                 size="lg"
                 style={{
@@ -406,7 +406,7 @@ export const LandingPage: React.FC = () => {
                 <li>✓ Multi-realm trading opportunities</li>
               </ul>
               <a
-                href={user ? '/exchange' : '/auth/discord'}
+                href={user ? '/exchange/dashboard?action=apply-kyc' : '/auth/discord'}
                 style={{ textDecoration: 'none' }}
               >
                 <Button variant="outline" size="sm" style={{ width: '100%' }}>
