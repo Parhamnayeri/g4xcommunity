@@ -1,10 +1,10 @@
 /**
  * frontend/src/components/owner/finance/OwnerFinanceCenter.tsx
  *
- * Root Finance Center container for `/owner?tab=finance` (TASK-004.1).
+ * Root Finance Center container for `/owner?tab=finance` (TASK-004.1 + TASK-004.2).
  * Manages the 5 primary URL-synced sections (`overview`, `accounts`,
  * `transactions`, `payments`, `advanced`), strict identity-scoped state
- * isolation, and scoped adapters preserving all existing workflows.
+ * isolation, and the unified FinanceAccountsWorkspace.
  */
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
@@ -27,8 +27,12 @@ import {
 import { AdminFinanceOverviewWorkspace } from '../../admin/AdminFinanceOverviewWorkspace';
 import { FinanceCenterNavigation } from './FinanceCenterNavigation';
 import { FinanceOverview } from './FinanceOverview';
+import {
+  AccountsModalRequest,
+  FinanceAccountsWorkspace,
+} from './accounts/FinanceAccountsWorkspace';
 
-const ACCOUNTS_SUB_TABS: FinancialSubTab[] = ['accounts', 'toman', 'platform', 'wallets'];
+const WALLETS_SUB_TABS: FinancialSubTab[] = ['wallets'];
 const TRANSACTIONS_SUB_TABS: FinancialSubTab[] = ['transfers', 'adjustments'];
 const PAYMENTS_SUB_TABS: FinancialSubTab[] = ['deposits', 'withdrawals'];
 const ADVANCED_SUB_TABS: FinancialSubTab[] = [
@@ -53,10 +57,13 @@ export const OwnerFinanceCenter: React.FC<OwnerFinanceCenterProps> = ({ onNaviga
   const [searchParams, setSearchParams] = useSearchParams();
   const activeSection = resolveFinanceSection(searchParams.get('section'));
 
-  const [accountsMode, setAccountsMode] = useState<'operational' | 'solvency'>('operational');
+  const [accountsMode, setAccountsMode] = useState<'operational' | 'wallets' | 'solvency'>(
+    'operational'
+  );
   const [sectionSubTabOverrides, setSectionSubTabOverrides] = useState<
     Partial<Record<FinanceCenterSection, FinancialSubTab>>
   >({});
+  const [pendingAccountModal, setPendingAccountModal] = useState<AccountsModalRequest>(null);
 
   const [scopedOverview, setScopedOverview] =
     useState<IdentityScopedFinanceState<OwnerFinanceCenterOverviewResponse> | null>(null);
@@ -108,6 +115,7 @@ export const OwnerFinanceCenter: React.FC<OwnerFinanceCenterProps> = ({ onNaviga
     if (!isOwner || !currentDiscordId) {
       requestTrackerRef.current.invalidateAll();
       setScopedOverview(null);
+      setPendingAccountModal(null);
       setOverviewError(null);
       setLoadingOverview(false);
       return;
@@ -123,7 +131,7 @@ export const OwnerFinanceCenter: React.FC<OwnerFinanceCenterProps> = ({ onNaviga
         setSectionSubTabOverrides((prev) => ({ ...prev, [section]: initialSubTab }));
       }
       if (section === 'accounts') {
-        setAccountsMode('operational');
+        setAccountsMode(initialSubTab === 'wallets' ? 'wallets' : 'operational');
       }
       const next = new URLSearchParams(searchParams);
       next.set('tab', 'finance');
@@ -131,6 +139,14 @@ export const OwnerFinanceCenter: React.FC<OwnerFinanceCenterProps> = ({ onNaviga
       setSearchParams(next);
     },
     [searchParams, setSearchParams]
+  );
+
+  const handleOpenAccountModalFromOverview = useCallback(
+    (req: AccountsModalRequest) => {
+      setPendingAccountModal(req);
+      handleSelectSection('accounts');
+    },
+    [handleSelectSection]
   );
 
   if (!isOwner || !currentDiscordId) {
@@ -164,6 +180,7 @@ export const OwnerFinanceCenter: React.FC<OwnerFinanceCenterProps> = ({ onNaviga
           error={overviewError}
           onRefresh={() => void loadOverview()}
           onNavigateSection={handleSelectSection}
+          onOpenAccountModal={handleOpenAccountModalFromOverview}
         />
       )}
 
@@ -173,57 +190,46 @@ export const OwnerFinanceCenter: React.FC<OwnerFinanceCenterProps> = ({ onNaviga
             <button
               type="button"
               onClick={() => setAccountsMode('operational')}
-              style={{
-                padding: '0.45rem 0.9rem',
-                borderRadius: '8px',
-                border:
-                  accountsMode === 'operational'
-                    ? '1px solid #8B5CF6'
-                    : '1px solid var(--border-subtle)',
-                backgroundColor:
-                  accountsMode === 'operational'
-                    ? 'rgba(139, 92, 246, 0.16)'
-                    : 'rgba(15, 23, 42, 0.45)',
-                color: accountsMode === 'operational' ? '#E9D5FF' : 'var(--text-muted)',
-                fontWeight: 700,
-                fontSize: '0.82rem',
-                cursor: 'pointer',
-              }}
+              style={accountsSubModeBtnStyle(accountsMode === 'operational')}
             >
-              Operational Accounts &amp; Wallets
+              Business Accounts &amp; Treasury
+            </button>
+            <button
+              type="button"
+              onClick={() => setAccountsMode('wallets')}
+              style={accountsSubModeBtnStyle(accountsMode === 'wallets')}
+            >
+              User &amp; Booster Wallets
             </button>
             <button
               type="button"
               onClick={() => setAccountsMode('solvency')}
-              style={{
-                padding: '0.45rem 0.9rem',
-                borderRadius: '8px',
-                border:
-                  accountsMode === 'solvency'
-                    ? '1px solid #8B5CF6'
-                    : '1px solid var(--border-subtle)',
-                backgroundColor:
-                  accountsMode === 'solvency'
-                    ? 'rgba(139, 92, 246, 0.16)'
-                    : 'rgba(15, 23, 42, 0.45)',
-                color: accountsMode === 'solvency' ? '#E9D5FF' : 'var(--text-muted)',
-                fontWeight: 700,
-                fontSize: '0.82rem',
-                cursor: 'pointer',
-              }}
+              style={accountsSubModeBtnStyle(accountsMode === 'solvency')}
             >
               Solvency &amp; Platform Exposure
             </button>
           </div>
 
-          {accountsMode === 'operational' ? (
-            <FinancialManagementWorkspace
-              key={`accounts-${currentDiscordId}`}
-              onNavigateTab={onNavigateTab}
-              initialSubTab={sectionSubTabOverrides.accounts || 'accounts'}
-              allowedSubTabs={ACCOUNTS_SUB_TABS}
+          {accountsMode === 'operational' && (
+            <FinanceAccountsWorkspace
+              key={`accounts-unified-${currentDiscordId}`}
+              onNavigateSection={handleSelectSection}
+              externalModalRequest={pendingAccountModal}
+              onConsumeExternalModal={() => setPendingAccountModal(null)}
             />
-          ) : (
+          )}
+
+          {accountsMode === 'wallets' && (
+            <FinancialManagementWorkspace
+              key={`wallets-${currentDiscordId}`}
+              onNavigateTab={onNavigateTab}
+              initialSubTab="wallets"
+              allowedSubTabs={WALLETS_SUB_TABS}
+              hidePrimaryTabBar
+            />
+          )}
+
+          {accountsMode === 'solvency' && (
             <AdminFinanceOverviewWorkspace
               key={`solvency-${currentDiscordId}`}
               onNavigateTab={onNavigateTab}
@@ -261,3 +267,16 @@ export const OwnerFinanceCenter: React.FC<OwnerFinanceCenterProps> = ({ onNaviga
     </div>
   );
 };
+
+function accountsSubModeBtnStyle(active: boolean): React.CSSProperties {
+  return {
+    padding: '0.45rem 0.9rem',
+    borderRadius: '8px',
+    border: active ? '1px solid #8B5CF6' : '1px solid var(--border-subtle)',
+    backgroundColor: active ? 'rgba(139, 92, 246, 0.16)' : 'rgba(15, 23, 42, 0.45)',
+    color: active ? '#E9D5FF' : 'var(--text-muted)',
+    fontWeight: 700,
+    fontSize: '0.82rem',
+    cursor: 'pointer',
+  };
+}

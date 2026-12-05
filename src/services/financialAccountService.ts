@@ -74,6 +74,7 @@ export interface ManualBalanceAdjustmentInput {
   attachmentUrl?: string;
   adminId: string;
   idempotencyKey?: string;
+  allowTechnicalAccount?: boolean;
 }
 
 export interface SerializedFinancialAccount {
@@ -408,11 +409,55 @@ export async function createFinancialAccount(
     throw new Error('VALIDATION_ERROR: Currency must be USD or IRR');
   }
 
-  const openingAmount = input.openingBalance ? BigInt(Math.max(0, Math.floor(Number(input.openingBalance)))) : BigInt(0);
+  // Enforce supported accountType <-> currency combinations
+  const usdOnlyTypes: FinancialAccountType[] = [
+    'G4X_DIRECT',
+    'ELDORADO',
+    'SKYCOACH',
+    'OVERGEAR',
+    'KINGBOOST',
+    'USD_WALLET',
+  ];
+  if (usdOnlyTypes.includes(accountType) && currency !== 'USD') {
+    throw new Error(`VALIDATION_ERROR: Account type '${accountType}' only supports USD currency`);
+  }
+  if (accountType === 'TOMAN_WALLET' && currency !== 'IRR') {
+    throw new Error("VALIDATION_ERROR: Account type 'TOMAN_WALLET' only supports IRR (Toman) currency");
+  }
+
+  if (input.openingBalance !== undefined && input.openingBalance !== null) {
+    const rawOpening = Number(input.openingBalance);
+    if (!Number.isFinite(rawOpening) || !Number.isInteger(rawOpening) || rawOpening < 0) {
+      throw new Error('VALIDATION_ERROR: Opening balance must be a non-negative integer in minor units');
+    }
+  }
+  const openingAmount = input.openingBalance ? BigInt(Number(input.openingBalance)) : BigInt(0);
 
   const accountRef = input.accountRef
     ? input.accountRef.trim().toLowerCase().replace(/[^a-z0-9_-]/g, '_')
     : `fa_${accountType.toLowerCase()}_${Date.now().toString(36)}_${crypto.randomBytes(2).toString('hex')}`;
+
+  const PROTECTED_SYSTEM_REFS = new Set([
+    'g4x_direct',
+    'eldorado_main',
+    'skycoach_main',
+    'overgear_main',
+    'kingboost_main',
+    'wallet_usd_treasury',
+    'wallet_toman_main',
+    'bank_mellat_corporate',
+    'bank_saman_ops',
+    'cash_tehran_vault',
+    'clearing_adjustment_usd',
+    'clearing_adjustment_irr',
+    'site_treasury_usdt',
+    'site_treasury_irt',
+  ]);
+  if (accountRef.startsWith('clearing_') || PROTECTED_SYSTEM_REFS.has(accountRef)) {
+    throw new Error(
+      `CONFLICT_ERROR: Account reference '${accountRef}' is reserved for protected system accounts`
+    );
+  }
 
   const existing = await prisma.financialAccount.findUnique({
     where: { accountRef },
@@ -448,19 +493,17 @@ export async function createFinancialAccount(
       const txRef = `FTX-OPEN-${Date.now().toString(36).toUpperCase()}-${crypto.randomBytes(3).toString('hex').toUpperCase()}`;
       const idemKey = `idem_open_${newAcc.id}_${Date.now()}`;
 
-      const finTx = await tx.financialTransaction.create({
-        data: {
-          transactionRef: txRef,
-          idempotencyKey: idemKey,
-          accountId: newAcc.id,
-          type: 'OPENING_BALANCE',
-          direction: 'CREDIT',
-          amount: openingAmount,
-          currency,
-          reason: 'Initial opening balance configured upon account creation',
-          status: 'COMPLETED',
-          adminId: input.adminId || null,
-        },
+      const finTx = await insertFinancialTransactionSafe(tx, {
+        transactionRef: txRef,
+        idempotencyKey: idemKey,
+        accountId: newAcc.id,
+        type: 'OPENING_BALANCE',
+        direction: 'CREDIT',
+        amount: openingAmount,
+        currency,
+        reason: 'Initial opening balance configured upon account creation',
+        status: 'COMPLETED',
+        adminId: input.adminId || null,
       });
 
       await tx.financialLedgerEntry.create({
@@ -598,6 +641,68 @@ export async function listFinancialAccounts(filter?: {
 /**
  * Record a manual balance adjustment with full ledger integrity and idempotency.
  */
+const CLEARING_ACCOUNT_REFS = new Set([
+  'clearing_adjustment_usd',
+  'clearing_adjustment_irr',
+]);
+
+const FINANCIAL_TX_SAFE_SELECT = {
+  id: true,
+  transactionRef: true,
+  idempotencyKey: true,
+  accountId: true,
+  type: true,
+  direction: true,
+  amount: true,
+  currency: true,
+  reason: true,
+  description: true,
+  attachmentUrl: true,
+  status: true,
+  adminId: true,
+  orderId: true,
+  orderRef: true,
+  createdAt: true,
+  account: { select: { accountRef: true, name: true } },
+  admin: { select: { username: true } },
+} as const;
+
+async function insertFinancialTransactionSafe(
+  tx: Prisma.TransactionClient,
+  data: {
+    transactionRef: string;
+    idempotencyKey: string;
+    accountId: string;
+    type: string;
+    direction: string;
+    amount: bigint;
+    currency: string;
+    reason: string;
+    description?: string | null;
+    attachmentUrl?: string | null;
+    status: string;
+    adminId?: string | null;
+  }
+) {
+  const id = crypto.randomUUID();
+  const nowIso = new Date().toISOString();
+  await tx.$executeRaw`
+    INSERT INTO "financial_transactions" (
+      "id", "transaction_ref", "idempotency_key", "account_id", "type",
+      "direction", "amount", "currency", "reason", "description",
+      "attachment_url", "status", "admin_id", "created_at", "updated_at"
+    ) VALUES (
+      ${id}, ${data.transactionRef}, ${data.idempotencyKey}, ${data.accountId}, ${data.type},
+      ${data.direction}, ${data.amount}, ${data.currency}, ${data.reason}, ${data.description ?? null},
+      ${data.attachmentUrl ?? null}, ${data.status}, ${data.adminId ?? null}, ${nowIso}, ${nowIso}
+    )
+  `;
+  return tx.financialTransaction.findUniqueOrThrow({
+    where: { id },
+    select: FINANCIAL_TX_SAFE_SELECT,
+  });
+}
+
 export async function recordManualBalanceAdjustment(
   input: ManualBalanceAdjustmentInput
 ): Promise<SerializedFinancialTransaction> {
@@ -611,27 +716,16 @@ export async function recordManualBalanceAdjustment(
     throw new Error('VALIDATION_ERROR: Adjustment type must be CREDIT or DEBIT');
   }
 
-  const rawAmount = typeof input.amount === 'bigint' ? input.amount : BigInt(Math.floor(Number(input.amount)));
+  const numInput = typeof input.amount === 'bigint' ? Number(input.amount) : Number(input.amount);
+  if (typeof input.amount !== 'bigint' && (!Number.isFinite(numInput) || !Number.isInteger(numInput) || numInput <= 0)) {
+    throw new Error('VALIDATION_ERROR: Adjustment amount must be a positive integer greater than zero');
+  }
+  const rawAmount = typeof input.amount === 'bigint' ? input.amount : BigInt(numInput);
   if (rawAmount <= BigInt(0)) {
     throw new Error('VALIDATION_ERROR: Adjustment amount must be a positive integer greater than zero');
   }
 
-  // Idempotency check
-  const idempotencyKey = input.idempotencyKey?.trim() || `adj_${crypto.randomUUID()}`;
-  const existingTx = await prisma.financialTransaction.findUnique({
-    where: { idempotencyKey },
-    include: {
-      account: true,
-      admin: { select: { username: true } },
-    },
-  });
-
-  if (existingTx) {
-    // Return existing record idempotently
-    return serializeFinancialTransaction(existingTx);
-  }
-
-  // Find account
+  // Find account first so idempotency conflict check can compare canonical accountId
   const account = await prisma.financialAccount.findFirst({
     where: {
       OR: [{ id: input.accountId }, { accountRef: input.accountId }],
@@ -642,11 +736,37 @@ export async function recordManualBalanceAdjustment(
     throw new Error(`NOT_FOUND: Target financial account '${input.accountId}' not found`);
   }
 
+  // Idempotency check with strict payload-conflict rejection
+  const idempotencyKey = input.idempotencyKey?.trim() || `adj_${crypto.randomUUID()}`;
+  const existingTx = await prisma.financialTransaction.findUnique({
+    where: { idempotencyKey },
+    select: FINANCIAL_TX_SAFE_SELECT,
+  });
+
+  if (existingTx) {
+    if (
+      existingTx.accountId !== account.id ||
+      existingTx.direction !== direction ||
+      existingTx.amount !== rawAmount
+    ) {
+      throw new Error(
+        `CONFLICT_ERROR: Idempotency key '${idempotencyKey}' was already used with a different account, direction, or amount`
+      );
+    }
+    return serializeFinancialTransaction(existingTx);
+  }
+
+  if (!input.allowTechnicalAccount && CLEARING_ACCOUNT_REFS.has(account.accountRef)) {
+    throw new Error(
+      `VALIDATION_ERROR: Technical clearing account '${account.name}' cannot be modified via ordinary Money In / Money Out`
+    );
+  }
+
   if (account.status !== 'ACTIVE') {
     throw new Error(`ACCOUNT_INACTIVE: Account '${account.name}' is ${account.status} and cannot receive adjustments`);
   }
 
-  // If DEBIT, enforce that available balance covers the deduction
+  // Pre-check for DEBIT
   if (direction === 'DEBIT' && account.availableBalance < rawAmount) {
     const formattedNeed = formatFinancialAmount(rawAmount, account.currency);
     const formattedAvail = formatFinancialAmount(account.availableBalance, account.currency);
@@ -655,61 +775,54 @@ export async function recordManualBalanceAdjustment(
     );
   }
 
-  // Atomic ledger execution
+  // Atomic ledger execution with conditional row update (prevents concurrent overspend / lost updates)
   const transactionResult = await prisma.$transaction(async (tx) => {
-    // Re-read account with latest balance inside transaction
     const latestAccount = await tx.financialAccount.findUniqueOrThrow({
       where: { id: account.id },
     });
 
-    const balanceBefore = latestAccount.currentBalance;
-    let balanceAfter: bigint;
-    let newAvailable: bigint;
-
-    if (direction === 'CREDIT') {
-      balanceAfter = latestAccount.currentBalance + rawAmount;
-      newAvailable = latestAccount.availableBalance + rawAmount;
-    } else {
-      if (latestAccount.availableBalance < rawAmount) {
-        throw new Error('INSUFFICIENT_FUNDS: Available balance decreased concurrently');
-      }
-      balanceAfter = latestAccount.currentBalance - rawAmount;
-      newAvailable = latestAccount.availableBalance - rawAmount;
+    if (latestAccount.status !== 'ACTIVE') {
+      throw new Error(`ACCOUNT_INACTIVE: Account '${latestAccount.name}' is ${latestAccount.status}`);
     }
 
-    // Update account balances
-    await tx.financialAccount.update({
+    const balanceBefore = latestAccount.currentBalance;
+    const updatedCount = await tx.financialAccount.updateMany({
+      where: {
+        id: account.id,
+        status: 'ACTIVE',
+        ...(direction === 'DEBIT' ? { availableBalance: { gte: rawAmount } } : {}),
+      },
+      data: {
+        currentBalance: direction === 'CREDIT' ? { increment: rawAmount } : { decrement: rawAmount },
+        availableBalance: direction === 'CREDIT' ? { increment: rawAmount } : { decrement: rawAmount },
+      },
+    });
+
+    if (updatedCount.count === 0) {
+      throw new Error('INSUFFICIENT_FUNDS: Available balance decreased concurrently or account became inactive');
+    }
+
+    const afterAccount = await tx.financialAccount.findUniqueOrThrow({
       where: { id: account.id },
-      data: {
-        currentBalance: balanceAfter,
-        availableBalance: newAvailable,
-      },
     });
+    const balanceAfter = afterAccount.currentBalance;
 
-    // Create transaction record
     const txRef = `FTX-ADJ-${Date.now().toString(36).toUpperCase()}-${crypto.randomBytes(3).toString('hex').toUpperCase()}`;
-    const newTx = await tx.financialTransaction.create({
-      data: {
-        transactionRef: txRef,
-        idempotencyKey,
-        accountId: account.id,
-        type: 'MANUAL_ADJUSTMENT',
-        direction,
-        amount: rawAmount,
-        currency: account.currency,
-        reason,
-        description: input.description?.trim() || null,
-        attachmentUrl: input.attachmentUrl?.trim() || null,
-        status: 'COMPLETED',
-        adminId: input.adminId,
-      },
-      include: {
-        account: true,
-        admin: { select: { username: true } },
-      },
+    const newTx = await insertFinancialTransactionSafe(tx, {
+      transactionRef: txRef,
+      idempotencyKey,
+      accountId: account.id,
+      type: 'MANUAL_ADJUSTMENT',
+      direction,
+      amount: rawAmount,
+      currency: account.currency,
+      reason,
+      description: input.description?.trim() || null,
+      attachmentUrl: input.attachmentUrl?.trim() || null,
+      status: 'COMPLETED',
+      adminId: input.adminId,
     });
 
-    // Create ledger entry
     const entryRef = `LED-ADJ-${Date.now().toString(36).toUpperCase()}-${crypto.randomBytes(3).toString('hex').toUpperCase()}`;
     await tx.financialLedgerEntry.create({
       data: {
@@ -725,7 +838,6 @@ export async function recordManualBalanceAdjustment(
       },
     });
 
-    // Record system audit log if AuditLog model exists
     try {
       await tx.auditLog.create({
         data: {
@@ -755,6 +867,211 @@ export async function recordManualBalanceAdjustment(
   });
 
   return serializeFinancialTransaction(transactionResult);
+}
+
+export interface CorrectFinancialAccountBalanceInput {
+  accountId: string;
+  observedBalanceMinor: number | bigint;
+  expectedRecordedBalanceMinor: number | bigint;
+  reason: string;
+  attachmentUrl?: string;
+  adminId: string;
+  idempotencyKey?: string;
+}
+
+export async function correctFinancialAccountBalance(
+  input: CorrectFinancialAccountBalanceInput
+): Promise<{
+  noChange: boolean;
+  account: SerializedFinancialAccount;
+  transaction: SerializedFinancialTransaction | null;
+  reconciliationRef: string | null;
+}> {
+  const reason = (input.reason || '').trim();
+  if (!reason) {
+    throw new Error('VALIDATION_ERROR: A clear reason is required for balance correction');
+  }
+
+  const obsNum =
+    typeof input.observedBalanceMinor === 'bigint'
+      ? Number(input.observedBalanceMinor)
+      : Number(input.observedBalanceMinor);
+  const expNum =
+    typeof input.expectedRecordedBalanceMinor === 'bigint'
+      ? Number(input.expectedRecordedBalanceMinor)
+      : Number(input.expectedRecordedBalanceMinor);
+
+  if (!Number.isFinite(obsNum) || !Number.isInteger(obsNum) || obsNum < 0) {
+    throw new Error('VALIDATION_ERROR: Observed balance must be a non-negative integer in minor units');
+  }
+  if (!Number.isFinite(expNum) || !Number.isInteger(expNum) || expNum < 0) {
+    throw new Error('VALIDATION_ERROR: Expected recorded balance must be a non-negative integer in minor units');
+  }
+
+  const observed = BigInt(obsNum);
+  const expectedRecorded = BigInt(expNum);
+
+  const account = await prisma.financialAccount.findFirst({
+    where: {
+      OR: [{ id: input.accountId }, { accountRef: input.accountId }],
+    },
+  });
+
+  if (!account) {
+    throw new Error(`NOT_FOUND: Target financial account '${input.accountId}' not found`);
+  }
+  if (CLEARING_ACCOUNT_REFS.has(account.accountRef)) {
+    throw new Error('VALIDATION_ERROR: Technical clearing accounts cannot be corrected here');
+  }
+  if (account.status !== 'ACTIVE') {
+    throw new Error(`ACCOUNT_INACTIVE: Account '${account.name}' is ${account.status}`);
+  }
+
+  const idempotencyKey = input.idempotencyKey?.trim() || `corr_${crypto.randomUUID()}`;
+  const existingTx = await prisma.financialTransaction.findUnique({
+    where: { idempotencyKey },
+    select: FINANCIAL_TX_SAFE_SELECT,
+  });
+  if (existingTx) {
+    if (existingTx.accountId !== account.id) {
+      throw new Error(`CONFLICT_ERROR: Idempotency key '${idempotencyKey}' was already used for another account`);
+    }
+    return {
+      noChange: false,
+      account: serializeFinancialAccount(account),
+      transaction: serializeFinancialTransaction(existingTx),
+      reconciliationRef: null,
+    };
+  }
+
+  return await prisma.$transaction(async (tx) => {
+    const latest = await tx.financialAccount.findUniqueOrThrow({
+      where: { id: account.id },
+    });
+
+    if (latest.currentBalance !== expectedRecorded) {
+      throw new Error(
+        `CONFLICT_ERROR: STALE_BALANCE_PREVIEW — Recorded balance changed from ${expectedRecorded.toString()} to ${latest.currentBalance.toString()}. Please refresh and confirm the updated difference.`
+      );
+    }
+
+    const diff = observed - latest.currentBalance;
+    if (diff === BigInt(0)) {
+      return {
+        noChange: true,
+        account: serializeFinancialAccount(latest),
+        transaction: null,
+        reconciliationRef: null,
+      };
+    }
+
+    const direction: TransactionDirection = diff > BigInt(0) ? 'CREDIT' : 'DEBIT';
+    const absDiff = diff > BigInt(0) ? diff : -diff;
+
+    if (direction === 'DEBIT' && latest.availableBalance < absDiff) {
+      throw new Error(
+        `INSUFFICIENT_FUNDS: Cannot reduce account below protected reserved funds (${formatFinancialAmount(latest.reservedBalance, latest.currency)} reserved, ${formatFinancialAmount(latest.availableBalance, latest.currency)} available).`
+      );
+    }
+
+    const updatedCount = await tx.financialAccount.updateMany({
+      where: {
+        id: account.id,
+        status: 'ACTIVE',
+        currentBalance: expectedRecorded,
+        ...(direction === 'DEBIT' ? { availableBalance: { gte: absDiff } } : {}),
+      },
+      data: {
+        currentBalance: direction === 'CREDIT' ? { increment: absDiff } : { decrement: absDiff },
+        availableBalance: direction === 'CREDIT' ? { increment: absDiff } : { decrement: absDiff },
+      },
+    });
+
+    if (updatedCount.count === 0) {
+      throw new Error('CONFLICT_ERROR: STALE_BALANCE_PREVIEW — Concurrent balance change detected');
+    }
+
+    const updatedAccount = await tx.financialAccount.findUniqueOrThrow({
+      where: { id: account.id },
+    });
+
+    const txRef = `FTX-COR-${Date.now().toString(36).toUpperCase()}-${crypto.randomBytes(3).toString('hex').toUpperCase()}`;
+    const newTx = await insertFinancialTransactionSafe(tx, {
+      transactionRef: txRef,
+      idempotencyKey,
+      accountId: account.id,
+      type: 'MANUAL_ADJUSTMENT',
+      direction,
+      amount: absDiff,
+      currency: account.currency,
+      reason: `Balance Correction: ${reason}`,
+      description: `Observed ${formatFinancialAmount(observed, account.currency)} vs Recorded ${formatFinancialAmount(expectedRecorded, account.currency)}`,
+      attachmentUrl: input.attachmentUrl?.trim() || null,
+      status: 'COMPLETED',
+      adminId: input.adminId,
+    });
+
+    const entryRef = `LED-COR-${Date.now().toString(36).toUpperCase()}-${crypto.randomBytes(3).toString('hex').toUpperCase()}`;
+    await tx.financialLedgerEntry.create({
+      data: {
+        entryRef,
+        transactionId: newTx.id,
+        accountId: account.id,
+        entryType: direction,
+        amount: absDiff,
+        currency: account.currency,
+        balanceBefore: latest.currentBalance,
+        balanceAfter: updatedAccount.currentBalance,
+        description: `Balance Correction (${direction}): ${reason}`,
+      },
+    });
+
+    const reconciliationRef = `REC-COR-${Date.now().toString(36).toUpperCase()}-${crypto.randomBytes(2).toString('hex').toUpperCase()}`;
+    await tx.balanceReconciliationRecord.create({
+      data: {
+        reconciliationRef,
+        accountId: account.id,
+        currency: account.currency,
+        systemBalanceMinor: latest.currentBalance,
+        actualBalanceMinor: observed,
+        differenceMinor: diff,
+        status: 'ADJUSTED',
+        adminId: input.adminId,
+        notes: reason,
+        attachmentUrl: input.attachmentUrl?.trim() || null,
+        adjustmentTransactionId: newTx.id,
+      },
+    });
+
+    try {
+      await tx.auditLog.create({
+        data: {
+          action: 'FINANCIAL_BALANCE_CORRECTION',
+          entityType: 'FinancialAccount',
+          entityId: account.id,
+          actorId: input.adminId,
+          previousValues: JSON.stringify({ currentBalance: latest.currentBalance.toString() }),
+          newValues: JSON.stringify({
+            reconciliationRef,
+            observedBalance: observed.toString(),
+            difference: diff.toString(),
+            currentBalance: updatedAccount.currentBalance.toString(),
+          }),
+          reason,
+          isSuccess: true,
+        },
+      });
+    } catch {
+      // ignore if audit schema differs
+    }
+
+    return {
+      noChange: false,
+      account: serializeFinancialAccount(updatedAccount),
+      transaction: serializeFinancialTransaction(newTx),
+      reconciliationRef,
+    };
+  });
 }
 
 /**
@@ -796,10 +1113,7 @@ export async function getAccountTransactions(
       skip,
       take: limit,
       orderBy: { createdAt: 'desc' },
-      include: {
-        account: { select: { accountRef: true, name: true } },
-        admin: { select: { username: true } },
-      },
+      select: FINANCIAL_TX_SAFE_SELECT,
     }),
   ]);
 

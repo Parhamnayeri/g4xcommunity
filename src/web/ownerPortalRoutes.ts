@@ -17,6 +17,20 @@ import { resolveDatabaseOwner, ownerGateRateLimiter } from './ownerGate';
 import { authorize } from '../services/authorizationService';
 import { Permission } from '../services/permissionTypes';
 import { ADVERTISER_RANK_RATES_BPS, ADVERTISER_RANK_LABELS, formatBasisPoints, AdvertiserRank } from '../services/advertiserRankService';
+import {
+  listFinancialAccounts,
+  createFinancialAccount,
+  updateFinancialAccountMetadata,
+  setFinancialAccountStatus,
+  recordManualBalanceAdjustment,
+  correctFinancialAccountBalance,
+  getAccountTransactions,
+  FinancialAccountCategory,
+  FinancialAccountType,
+  FinancialCurrency,
+  FinancialAccountStatus,
+  TransactionDirection,
+} from '../services/financialAccountService';
 
 export const ownerPortalRouter = Router();
 
@@ -1323,6 +1337,405 @@ ownerPortalRouter.get(
     }
   }
 );
+
+// ─────────────────────────────────────────────────────────────────────────────
+// 8. OWNER FINANCE CENTER ACCOUNTS & MONEY IN/OUT (TASK-004.2, OWNER ONLY)
+// ─────────────────────────────────────────────────────────────────────────────
+
+function setNoStoreHeaders(res: Response) {
+  res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, private');
+  res.setHeader('Pragma', 'no-cache');
+}
+
+ownerPortalRouter.get(
+  ['/owner/finance-center/accounts', '/api/owner/finance-center/accounts'],
+  requireAuth,
+  requireOwnerPortalAccess,
+  async (req: Request, res: Response): Promise<void> => {
+    try {
+      setNoStoreHeaders(res);
+      const { category, accountType, currency, status, search } = req.query;
+
+      const [accounts, configs] = await Promise.all([
+        listFinancialAccounts({
+          category: category ? (String(category).toUpperCase() as FinancialAccountCategory) : undefined,
+          accountType: accountType ? (String(accountType).toUpperCase() as FinancialAccountType) : undefined,
+          currency: currency ? (String(currency).toUpperCase() as FinancialCurrency) : undefined,
+          status: status ? (String(status).toUpperCase() as FinancialAccountStatus) : undefined,
+          search: search ? String(search) : undefined,
+        }),
+        prisma.systemFinancialConfig.findMany({
+          where: { key: { in: ['site_treasury_usdt', 'site_treasury_irt'] } },
+        }),
+      ]);
+
+      const configMap = new Map(configs.map((c) => [c.key, c.value]));
+      const siteUsdt = Number(configMap.get('site_treasury_usdt') || 0) || 0;
+      const siteIrt = Number(configMap.get('site_treasury_irt') || 0) || 0;
+
+      res.json({
+        success: true,
+        count: accounts.length,
+        accounts,
+        siteTreasury: {
+          usdtBalance: siteUsdt,
+          irtBalance: siteIrt,
+        },
+      });
+    } catch (err: any) {
+      res.status(500).json({
+        success: false,
+        error: 'FINANCE_CENTER_ACCOUNTS_FAILED',
+        message: err.message || 'Failed to fetch finance center accounts',
+      });
+    }
+  }
+);
+
+ownerPortalRouter.post(
+  ['/owner/finance-center/accounts', '/api/owner/finance-center/accounts'],
+  requireAuth,
+  requireOwnerPortalAccess,
+  requireCsrf,
+  async (req: Request, res: Response): Promise<void> => {
+    try {
+      const user = (req as AuthenticatedRequest).user;
+      const {
+        accountRef,
+        name,
+        category,
+        accountType,
+        currency,
+        openingBalance,
+        bankName,
+        accountNumber,
+        iban,
+        cardNumber,
+        notes,
+        metadata,
+      } = req.body;
+
+      if (!name || !String(name).trim()) {
+        res.status(400).json({ success: false, error: 'VALIDATION_ERROR', message: 'Account name is required' });
+        return;
+      }
+
+      if (!category || !['PLATFORM', 'INTERNAL'].includes(String(category).toUpperCase())) {
+        res.status(400).json({ success: false, error: 'VALIDATION_ERROR', message: 'Category must be PLATFORM or INTERNAL' });
+        return;
+      }
+
+      if (!currency || !['USD', 'IRR'].includes(String(currency).toUpperCase())) {
+        res.status(400).json({ success: false, error: 'VALIDATION_ERROR', message: 'Currency must be USD or IRR' });
+        return;
+      }
+
+      if (openingBalance !== undefined && openingBalance !== null && openingBalance !== '') {
+        const parsedOpening = Number(openingBalance);
+        if (!Number.isFinite(parsedOpening) || !Number.isInteger(parsedOpening) || parsedOpening < 0) {
+          res.status(400).json({
+            success: false,
+            error: 'VALIDATION_ERROR',
+            message: 'Opening balance must be a non-negative integer in minor units',
+          });
+          return;
+        }
+      }
+
+      const account = await createFinancialAccount({
+        accountRef: accountRef ? String(accountRef).trim() : undefined,
+        name: String(name).trim(),
+        category: String(category).toUpperCase() as FinancialAccountCategory,
+        accountType: String(accountType).toUpperCase() as FinancialAccountType,
+        currency: String(currency).toUpperCase() as FinancialCurrency,
+        openingBalance: openingBalance ? Number(openingBalance) : 0,
+        bankName,
+        accountNumber,
+        iban,
+        cardNumber,
+        notes,
+        metadata,
+        adminId: user.discordId,
+      });
+
+      res.status(201).json({
+        success: true,
+        message: `Account '${account.name}' created successfully`,
+        account,
+      });
+    } catch (err: any) {
+      const isConflict = err.message?.includes('CONFLICT_ERROR');
+      const isValidation = err.message?.includes('VALIDATION_ERROR');
+      res.status(isConflict ? 409 : isValidation ? 400 : 500).json({
+        success: false,
+        error: isConflict ? 'ACCOUNT_EXISTS' : isValidation ? 'VALIDATION_ERROR' : 'CREATE_FAILED',
+        message: err.message || 'Failed to create financial account',
+      });
+    }
+  }
+);
+
+ownerPortalRouter.patch(
+  ['/owner/finance-center/accounts/:id', '/api/owner/finance-center/accounts/:id'],
+  requireAuth,
+  requireOwnerPortalAccess,
+  requireCsrf,
+  async (req: Request, res: Response): Promise<void> => {
+    try {
+      const { id } = req.params;
+      const { name, status, bankName, accountNumber, iban, cardNumber, notes, metadata } = req.body;
+
+      if (
+        req.body.currentBalance !== undefined ||
+        req.body.availableBalance !== undefined ||
+        req.body.reservedBalance !== undefined ||
+        req.body.openingBalance !== undefined ||
+        req.body.currency !== undefined
+      ) {
+        res.status(403).json({
+          success: false,
+          error: 'DIRECT_BALANCE_MUTATION_PROHIBITED',
+          message: 'Direct editing of balances or currency is prohibited.',
+        });
+        return;
+      }
+
+      const account = await updateFinancialAccountMetadata(id, {
+        name,
+        status,
+        bankName,
+        accountNumber,
+        iban,
+        cardNumber,
+        notes,
+        metadata,
+      });
+
+      res.json({
+        success: true,
+        message: `Account '${account.name}' updated successfully`,
+        account,
+      });
+    } catch (err: any) {
+      const isNotFound = err.message?.includes('NOT_FOUND');
+      const isValidation = err.message?.includes('VALIDATION_ERROR');
+      res.status(isNotFound ? 404 : isValidation ? 400 : 500).json({
+        success: false,
+        error: isNotFound ? 'ACCOUNT_NOT_FOUND' : isValidation ? 'VALIDATION_ERROR' : 'UPDATE_FAILED',
+        message: err.message || 'Failed to update account metadata',
+      });
+    }
+  }
+);
+
+ownerPortalRouter.post(
+  ['/owner/finance-center/accounts/:id/status', '/api/owner/finance-center/accounts/:id/status'],
+  requireAuth,
+  requireOwnerPortalAccess,
+  requireCsrf,
+  async (req: Request, res: Response): Promise<void> => {
+    try {
+      const { id } = req.params;
+      const { status } = req.body;
+
+      if (!status || !['ACTIVE', 'INACTIVE', 'SUSPENDED'].includes(String(status).toUpperCase())) {
+        res.status(400).json({
+          success: false,
+          error: 'VALIDATION_ERROR',
+          message: 'Status must be ACTIVE, INACTIVE, or SUSPENDED',
+        });
+        return;
+      }
+
+      const account = await setFinancialAccountStatus(
+        id,
+        String(status).toUpperCase() as FinancialAccountStatus
+      );
+
+      res.json({
+        success: true,
+        message: `Account '${account.name}' status set to ${account.status}`,
+        account,
+      });
+    } catch (err: any) {
+      const isNotFound = err.message?.includes('NOT_FOUND');
+      res.status(isNotFound ? 404 : 500).json({
+        success: false,
+        error: isNotFound ? 'ACCOUNT_NOT_FOUND' : 'UPDATE_FAILED',
+        message: err.message || 'Failed to update account status',
+      });
+    }
+  }
+);
+
+ownerPortalRouter.post(
+  ['/owner/finance-center/accounts/:id/adjustments', '/api/owner/finance-center/accounts/:id/adjustments'],
+  requireAuth,
+  requireOwnerPortalAccess,
+  requireCsrf,
+  async (req: Request, res: Response): Promise<void> => {
+    try {
+      const user = (req as AuthenticatedRequest).user;
+      const { id } = req.params;
+      const { adjustmentType, amount, reason, description, attachmentUrl, idempotencyKey } = req.body;
+
+      if (!adjustmentType || !['CREDIT', 'DEBIT'].includes(String(adjustmentType).toUpperCase())) {
+        res.status(400).json({ success: false, error: 'VALIDATION_ERROR', message: 'adjustmentType must be CREDIT or DEBIT' });
+        return;
+      }
+
+      const numAmount = Number(amount);
+      if (!Number.isFinite(numAmount) || !Number.isInteger(numAmount) || numAmount <= 0) {
+        res.status(400).json({ success: false, error: 'VALIDATION_ERROR', message: 'amount must be a positive integer' });
+        return;
+      }
+
+      if (!reason || !String(reason).trim()) {
+        res.status(400).json({ success: false, error: 'VALIDATION_ERROR', message: 'Reason is required' });
+        return;
+      }
+
+      const transaction = await recordManualBalanceAdjustment({
+        accountId: id,
+        adjustmentType: String(adjustmentType).toUpperCase() as TransactionDirection,
+        amount: numAmount,
+        reason: String(reason).trim(),
+        description: description ? String(description).trim() : undefined,
+        attachmentUrl: attachmentUrl ? String(attachmentUrl).trim() : undefined,
+        adminId: user.discordId,
+        idempotencyKey: idempotencyKey ? String(idempotencyKey).trim() : undefined,
+      });
+
+      res.status(201).json({
+        success: true,
+        message: `Successfully recorded ${transaction.direction} of ${transaction.formattedAmount}`,
+        transaction,
+      });
+    } catch (err: any) {
+      const isConflict = err.message?.includes('CONFLICT_ERROR');
+      const isNotFound = err.message?.includes('NOT_FOUND');
+      const isInsufficient = err.message?.includes('INSUFFICIENT_FUNDS');
+      const isInactive = err.message?.includes('ACCOUNT_INACTIVE');
+      const isValidation = err.message?.includes('VALIDATION_ERROR');
+
+      const statusCode = isConflict ? 409 : isNotFound ? 404 : isInsufficient ? 422 : isValidation || isInactive ? 400 : 500;
+      res.status(statusCode).json({
+        success: false,
+        error: isConflict
+          ? 'IDEMPOTENCY_CONFLICT'
+          : isInsufficient
+          ? 'INSUFFICIENT_FUNDS'
+          : isNotFound
+          ? 'ACCOUNT_NOT_FOUND'
+          : isInactive
+          ? 'ACCOUNT_INACTIVE'
+          : isValidation
+          ? 'VALIDATION_ERROR'
+          : 'ADJUSTMENT_FAILED',
+        message: err.message || 'Failed to execute balance adjustment',
+      });
+    }
+  }
+);
+
+ownerPortalRouter.post(
+  ['/owner/finance-center/accounts/:id/correct-balance', '/api/owner/finance-center/accounts/:id/correct-balance'],
+  requireAuth,
+  requireOwnerPortalAccess,
+  requireCsrf,
+  async (req: Request, res: Response): Promise<void> => {
+    try {
+      const user = (req as AuthenticatedRequest).user;
+      const { id } = req.params;
+      const { observedBalanceMinor, expectedRecordedBalanceMinor, reason, attachmentUrl, idempotencyKey } = req.body;
+
+      const obs = Number(observedBalanceMinor);
+      const exp = Number(expectedRecordedBalanceMinor);
+      if (!Number.isFinite(obs) || !Number.isInteger(obs) || obs < 0) {
+        res.status(400).json({ success: false, error: 'VALIDATION_ERROR', message: 'observedBalanceMinor must be a non-negative integer' });
+        return;
+      }
+      if (!Number.isFinite(exp) || !Number.isInteger(exp) || exp < 0) {
+        res.status(400).json({ success: false, error: 'VALIDATION_ERROR', message: 'expectedRecordedBalanceMinor must be a non-negative integer' });
+        return;
+      }
+      if (!reason || !String(reason).trim()) {
+        res.status(400).json({ success: false, error: 'VALIDATION_ERROR', message: 'Reason is required for balance correction' });
+        return;
+      }
+
+      const result = await correctFinancialAccountBalance({
+        accountId: id,
+        observedBalanceMinor: obs,
+        expectedRecordedBalanceMinor: exp,
+        reason: String(reason).trim(),
+        attachmentUrl: attachmentUrl ? String(attachmentUrl).trim() : undefined,
+        adminId: user.discordId,
+        idempotencyKey: idempotencyKey ? String(idempotencyKey).trim() : undefined,
+      });
+
+      res.status(result.noChange ? 200 : 201).json({
+        success: true,
+        ...result,
+      });
+    } catch (err: any) {
+      const isConflict = err.message?.includes('CONFLICT_ERROR');
+      const isNotFound = err.message?.includes('NOT_FOUND');
+      const isInsufficient = err.message?.includes('INSUFFICIENT_FUNDS');
+      const isInactive = err.message?.includes('ACCOUNT_INACTIVE');
+      const isValidation = err.message?.includes('VALIDATION_ERROR');
+
+      const statusCode = isConflict ? 409 : isNotFound ? 404 : isInsufficient ? 422 : isValidation || isInactive ? 400 : 500;
+      res.status(statusCode).json({
+        success: false,
+        error: isConflict
+          ? 'STALE_OR_CONFLICTING_CORRECTION'
+          : isInsufficient
+          ? 'INSUFFICIENT_FUNDS'
+          : isNotFound
+          ? 'ACCOUNT_NOT_FOUND'
+          : isInactive
+          ? 'ACCOUNT_INACTIVE'
+          : isValidation
+          ? 'VALIDATION_ERROR'
+          : 'CORRECTION_FAILED',
+        message: err.message || 'Failed to correct account balance',
+      });
+    }
+  }
+);
+
+ownerPortalRouter.get(
+  ['/owner/finance-center/accounts/:id/transactions', '/api/owner/finance-center/accounts/:id/transactions'],
+  requireAuth,
+  requireOwnerPortalAccess,
+  async (req: Request, res: Response): Promise<void> => {
+    try {
+      setNoStoreHeaders(res);
+      const { id } = req.params;
+      const { page, limit, direction } = req.query;
+
+      const history = await getAccountTransactions(id, {
+        page: page ? parseInt(String(page), 10) : 1,
+        limit: limit ? parseInt(String(limit), 10) : 20,
+        direction: direction ? String(direction) : undefined,
+      });
+
+      res.json({
+        success: true,
+        ...history,
+      });
+    } catch (err: any) {
+      const isNotFound = err.message?.includes('NOT_FOUND');
+      res.status(isNotFound ? 404 : 500).json({
+        success: false,
+        error: isNotFound ? 'ACCOUNT_NOT_FOUND' : 'FETCH_FAILED',
+        message: err.message || 'Failed to fetch account transactions',
+      });
+    }
+  }
+);
+
 
 
 

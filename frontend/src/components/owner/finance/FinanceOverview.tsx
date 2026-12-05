@@ -11,6 +11,7 @@ import { FinanceSummaryCards } from './FinanceSummaryCards';
 import { FinanceAccountSummary } from './FinanceAccountSummary';
 import { FinanceRecentActivity } from './FinanceRecentActivity';
 import { FinanceQuickActions } from './FinanceQuickActions';
+import { AccountsModalRequest } from './accounts/FinanceAccountsWorkspace';
 import { formatUsdCents } from '../../../utils/financeCenterStateGuard';
 
 interface FinanceOverviewProps {
@@ -19,6 +20,7 @@ interface FinanceOverviewProps {
   error: string | null;
   onRefresh: () => void;
   onNavigateSection: (section: FinanceCenterSection, initialSubTab?: FinancialSubTab) => void;
+  onOpenAccountModal?: (req: AccountsModalRequest) => void;
 }
 
 export const FinanceOverview: React.FC<FinanceOverviewProps> = ({
@@ -27,6 +29,7 @@ export const FinanceOverview: React.FC<FinanceOverviewProps> = ({
   error,
   onRefresh,
   onNavigateSection,
+  onOpenAccountModal,
 }) => {
   if (loading && !overview) {
     return (
@@ -122,7 +125,10 @@ export const FinanceOverview: React.FC<FinanceOverviewProps> = ({
 
       <FinanceSummaryCards overview={overview} />
 
-      <FinanceQuickActions onNavigateSection={onNavigateSection} />
+      <FinanceQuickActions
+        onNavigateSection={onNavigateSection}
+        onOpenAccountModal={onOpenAccountModal}
+      />
 
       {/* Pending Operations & Alerts */}
       <div

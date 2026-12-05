@@ -1,54 +1,73 @@
 /**
  * frontend/src/components/owner/finance/FinanceQuickActions.tsx
  *
- * Safe Quick Actions for TASK-004.1: routes to existing preserved workflows
- * without introducing premature TASK-004.2/004.3 mutation modals.
+ * Overview Quick Actions (TASK-004.2):
+ * - Add Money -> AccountTransactionModal (Money In)
+ * - Record Money Out -> AccountTransactionModal (Money Out)
+ * - Transfer Money -> existing Transfers & Exchange workflow (until TASK-004.3)
+ * - Add Account -> CreateFinancialAccountModal
  */
 import React from 'react';
 import { FinanceCenterSection } from '../../../types/financeCenter';
 import { FinancialSubTab } from '../../admin/FinancialManagementWorkspace';
+import { AccountsModalRequest } from './accounts/FinanceAccountsWorkspace';
 
 interface FinanceQuickActionsProps {
   onNavigateSection: (section: FinanceCenterSection, initialSubTab?: FinancialSubTab) => void;
+  onOpenAccountModal?: (req: AccountsModalRequest) => void;
 }
 
 export const FinanceQuickActions: React.FC<FinanceQuickActionsProps> = ({
   onNavigateSection,
+  onOpenAccountModal,
 }) => {
   const actions: {
     key: string;
     label: string;
     hint: string;
-    section: FinanceCenterSection;
-    subTab: FinancialSubTab;
+    onClick: () => void;
   }[] = [
     {
       key: 'add-money',
-      label: '+ Add Money / Adjustment',
-      hint: 'Open Manual Adjustments',
-      section: 'transactions',
-      subTab: 'adjustments',
+      label: '+ Add Money',
+      hint: 'Record incoming money to an account',
+      onClick: () => {
+        if (onOpenAccountModal) {
+          onOpenAccountModal({ type: 'money-in' });
+        } else {
+          onNavigateSection('accounts');
+        }
+      },
     },
     {
       key: 'withdraw-money',
-      label: 'Withdraw Money',
-      hint: 'Open Withdrawal Operations',
-      section: 'payments',
-      subTab: 'withdrawals',
+      label: 'Record Money Out',
+      hint: 'Record outgoing money (bookkeeping)',
+      onClick: () => {
+        if (onOpenAccountModal) {
+          onOpenAccountModal({ type: 'money-out' });
+        } else {
+          onNavigateSection('accounts');
+        }
+      },
     },
     {
       key: 'transfer-money',
       label: 'Transfer Money',
       hint: 'Open Transfers & Exchange',
-      section: 'transactions',
-      subTab: 'transfers',
+      onClick: () => onNavigateSection('transactions', 'transfers'),
     },
     {
       key: 'add-account',
-      label: 'Manage / Add Account',
-      hint: 'Open All Accounts',
-      section: 'accounts',
-      subTab: 'accounts',
+      label: '+ Add Account',
+      hint: 'Create a new financial account',
+      onClick: () => {
+        if (onOpenAccountModal) {
+          onOpenAccountModal({ type: 'create' });
+        } else {
+          onNavigateSection('accounts');
+        }
+      },
     },
   ];
 
@@ -77,7 +96,7 @@ export const FinanceQuickActions: React.FC<FinanceQuickActionsProps> = ({
             key={action.key}
             type="button"
             data-quick-action={action.key}
-            onClick={() => onNavigateSection(action.section, action.subTab)}
+            onClick={action.onClick}
             style={{
               textAlign: 'left',
               padding: '0.7rem 0.85rem',

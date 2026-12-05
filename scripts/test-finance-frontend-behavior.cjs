@@ -190,6 +190,24 @@ require.cache[ownerPortalPath] = {
   },
 };
 
+const ownerAccountsPath = require.resolve(
+  path.join(process.cwd(), 'frontend', 'src', 'services', 'ownerFinanceAccounts.ts')
+);
+require.cache[ownerAccountsPath] = {
+  id: ownerAccountsPath,
+  filename: ownerAccountsPath,
+  loaded: true,
+  exports: {
+    fetchOwnerFinanceAccounts: async () => ({
+      success: true,
+      count: 0,
+      accounts: [],
+      siteTreasury: { usdtBalance: 300, irtBalance: 500000 },
+    }),
+    createStableIdempotencyKey: (p) => `${p}_test`,
+  },
+};
+
 const fmwPath = require.resolve(
   path.join(process.cwd(), 'frontend', 'src', 'components', 'admin', 'FinancialManagementWorkspace.tsx')
 );
@@ -266,15 +284,16 @@ async function run() {
   assert.ok(txt.includes('Explicitly Unavailable'), 'Should mark all-time Net Profit unavailable');
   assert.ok(txt.includes('TX-er-1'), 'Should render recent transaction ref');
 
-  // 2. Quick Action routing -> Transactions -> Manual Adjustments
+  // 2. Quick Action routing -> Accounts + shared Money In modal
   const addMoneyBtn = renderer.root.findByProps({ 'data-quick-action': 'add-money' });
   await act(async () => {
     addMoneyBtn.props.onClick();
     await Promise.resolve();
+    await Promise.resolve();
   });
   txt = collectText(renderer.toJSON());
-  assert.ok(latestLocation.search.includes('section=transactions'), 'URL should reflect section=transactions');
-  assert.ok(txt.includes('SCOPED_FMW initial=adjustments allowed=transfers,adjustments'));
+  assert.ok(latestLocation.search.includes('section=accounts'), 'URL should reflect section=accounts');
+  assert.ok(txt.includes('Add Money (Money In)'), 'Quick Action should open shared Money In modal');
 
   // 3. Direct section navigation across all 5 sections + invalid fallback
   await mount('/owner?tab=finance&section=payments');
@@ -289,7 +308,7 @@ async function run() {
 
   await mount('/owner?tab=finance&section=accounts');
   txt = collectText(renderer.toJSON());
-  assert.ok(txt.includes('SCOPED_FMW initial=accounts allowed=accounts,toman,platform,wallets'));
+  assert.ok(txt.includes('Business Accounts') && txt.includes('+ Add Account'), 'Accounts section should render unified FinanceAccountsWorkspace');
 
   await mount('/owner?tab=finance&section=invalid_xyz');
   txt = collectText(renderer.toJSON());

@@ -124,7 +124,7 @@ financialAccountRouter.post(
       }
 
       const numAmount = Number(amount);
-      if (isNaN(numAmount) || numAmount <= 0) {
+      if (!Number.isFinite(numAmount) || !Number.isInteger(numAmount) || numAmount <= 0) {
         res.status(400).json({ success: false, error: 'VALIDATION_ERROR', message: 'amount must be a positive integer greater than zero' });
         return;
       }
@@ -137,7 +137,7 @@ financialAccountRouter.post(
       const result = await recordManualBalanceAdjustment({
         accountId: String(accountId),
         adjustmentType: adjustmentType.toUpperCase() as TransactionDirection,
-        amount: Math.floor(numAmount),
+        amount: numAmount,
         reason: String(reason).trim(),
         description: description ? String(description).trim() : undefined,
         attachmentUrl: attachmentUrl ? String(attachmentUrl).trim() : undefined,
@@ -152,13 +152,16 @@ financialAccountRouter.post(
       });
     } catch (err: any) {
       console.error('[FinancialAccounts] Adjustment failed:', err);
+      const isConflict = err.message?.includes('CONFLICT_ERROR');
       const isNotFound = err.message?.includes('NOT_FOUND');
       const isInsufficient = err.message?.includes('INSUFFICIENT_FUNDS');
       const isInactive = err.message?.includes('ACCOUNT_INACTIVE');
       const isValidation = err.message?.includes('VALIDATION_ERROR');
 
-      const statusCode = isNotFound ? 404 : isInsufficient ? 422 : isValidation || isInactive ? 400 : 500;
-      const errorCode = isInsufficient
+      const statusCode = isConflict ? 409 : isNotFound ? 404 : isInsufficient ? 422 : isValidation || isInactive ? 400 : 500;
+      const errorCode = isConflict
+        ? 'IDEMPOTENCY_CONFLICT'
+        : isInsufficient
         ? 'INSUFFICIENT_FUNDS'
         : isNotFound
         ? 'ACCOUNT_NOT_FOUND'

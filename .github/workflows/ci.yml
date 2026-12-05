@@ -142,6 +142,9 @@ jobs:
       - name: Run Owner Finance Center foundation suite
         run: npm run test:finance:foundation
 
+      - name: Run Owner Finance Center accounts & money management suite
+        run: npm run test:finance:accounts
+
       - name: Run Discord command registry suite
         run: npm run test:discord-commands
 
