@@ -97,9 +97,49 @@ The G4X Community platform currently spreads financial state across multiple dat
 
 ---
 
-## 7. Phase Scope & Handoff Boundaries
+## 7. Completed 4-Phase Architecture (`TASK-004.1` – `TASK-004.4`)
 
-- **TASK-004.1 (This Phase):** Architecture audit, 5-section Finance Center navigation (`overview`, `accounts`, `transactions`, `payments`, `advanced`), read-only Overview backed by `GET /api/owner/finance-center/overview`, identity-scoped pre-effect frontend state isolation, and scoped adapter preservation of all 15 legacy `FinancialManagementWorkspace` workflows + `AdminFinanceOverviewWorkspace`.
-- **TASK-004.2 (Next Phase):** Unified account management, account creation, Money In, Money Out, balance correction, and tightening CSRF/tier guards on mutating account routes.
-- **TASK-004.3:** Unified Transfers, Transaction History, Payments, and Withdrawal workflows.
-- **TASK-004.4:** Advanced accounting reorganization, legacy cleanup, final security audit, and full regression verification.
+- **TASK-004.1 (Foundation & Overview):** 5-section Finance Center navigation (`overview`, `accounts`, `transactions`, `payments`, `advanced`), read-only Overview (`GET /api/owner/finance-center/overview`), identity-scoped pre-effect frontend state isolation (`FinanceRequestTracker`, `resolveIdentityScopedFinanceState`).
+- **TASK-004.2 (Accounts & Money Management):** Unified `FinanceAccountsWorkspace` supporting USD & Toman (integer Tomans) accounts, Account Creation, Money In, Money Out, and Balance Correction (`POST /api/owner/finance-center/accounts*`) with `requireAuth`, `requireOwnerPortalAccess`, `requireCsrf`, `setNoStoreHeaders`, and `FINANCIAL_TX_SAFE_SELECT`.
+- **TASK-004.3 (Transfers, Transactions & Payments):** `FinanceTransactionsWorkspace` & `FinancePaymentsWorkspace` with same-currency and cross-currency internal transfers (`POST /api/owner/finance-center/transfers`), deduplicated transaction history (`GET /api/owner/finance-center/transactions`), CSV export with formula-injection escaping (`GET /api/owner/finance-center/transactions/export-csv`), and payments summary (`GET /api/owner/finance-center/payments-summary`).
+- **TASK-004.4 (Advanced Accounting & Final Integrity):** Replaced `FinancialManagementWorkspace` fallback in `OwnerFinanceCenter.tsx` for `section=advanced` with `AdvancedAccountingWorkspace` (`?section=advanced&view=...`), organizing 11 specialist views across 4 progressive-disclosure groups (`Reports & Analytics`, `Accounting & Reconciliation`, `Treasury & Financial Settings`, `Security & Audit`) plus the read-only Financial Integrity Inspection (`GET /api/owner/finance-center/integrity`). `FinancialManagementWorkspace` remains preserved for Admin Portal compatibility.
+
+---
+
+## 8. Owner Finance Center Endpoint Matrix
+
+| Endpoint (and `/owner/...` alias) | Method | Guards | Purpose |
+| :--- | :--- | :--- | :--- |
+| `/api/owner/finance-center/overview` | `GET` | `requireAuth`, `requireOwnerPortalAccess`, `no-store` | Read-only executive KPIs & balances |
+| `/api/owner/finance-center/accounts` | `GET`, `POST` | `requireAuth`, `requireOwnerPortalAccess`, `requireCsrf` (POST), `no-store` | List & create operational financial accounts |
+| `/api/owner/finance-center/accounts/:id/money-in` | `POST` | `requireAuth`, `requireOwnerPortalAccess`, `requireCsrf`, `no-store` | Record inflow with movement classification |
+| `/api/owner/finance-center/accounts/:id/money-out` | `POST` | `requireAuth`, `requireOwnerPortalAccess`, `requireCsrf`, `no-store` | Record outflow with balance validation |
+| `/api/owner/finance-center/accounts/:id/correct-balance` | `POST` | `requireAuth`, `requireOwnerPortalAccess`, `requireCsrf`, `no-store` | Explicit balance correction to target |
+| `/api/owner/finance-center/transfers` | `POST` | `requireAuth`, `requireOwnerPortalAccess`, `requireCsrf`, `no-store` | Atomic same-currency & FX internal transfers |
+| `/api/owner/finance-center/transactions` | `GET` | `requireAuth`, `requireOwnerPortalAccess`, `no-store` | Deduplicated consolidated ledger history |
+| `/api/owner/finance-center/transactions/export-csv` | `GET` | `requireAuth`, `requireOwnerPortalAccess`, `no-store` | Formula-escaped CSV export |
+| `/api/owner/finance-center/payments-summary` | `GET` | `requireAuth`, `requireOwnerPortalAccess`, `no-store` | Pending deposits & withdrawal queues |
+| `/api/owner/finance-center/integrity` | `GET` | `requireAuth`, `requireOwnerPortalAccess`, `no-store` | Read-only financial integrity inspection |
+
+---
+
+## 9. Financial Integrity & Known Issue Status
+
+### Read-Only Integrity Inspection (`GET /api/owner/finance-center/integrity`)
+Reports honest statuses (`PASSED`, `WARNING`, `FAILED`, `NOT_CHECKED`, `UNAVAILABLE`) across 8 checks:
+1. `account_balance_consistency` (`available + reserved === current`, non-negative)
+2. `ledger_coverage` (`FinancialTransaction` vs `FinancialLedgerEntry` coverage using `FINANCIAL_TX_SAFE_SELECT`)
+3. `internal_transfer_consistency` (distinct accounts & positive amounts)
+4. `double_entry_trial_balance` (returns `NOT_CHECKED` when 0 posted `DoubleEntryJournalRecord` rows exist)
+5. `reconciliation_discrepancies` (`WARNING` when open `DISCREPANCY` records > 0)
+6. `clearing_treasury_separation` (`clearing_adjustment_usd` / `clearing_adjustment_irr` isolation)
+7. `safety_feature_flags` (read-only verification of `ESCROW_RELEASE_ENABLED`, `FINANCE_V2_LIVE_PAYOUTS_ENABLED`, `NOWPAYMENTS_LIVE_COLLECTION_ENABLED`)
+8. `external_settlement_sync` (explicitly `UNAVAILABLE` — external bank/on-chain APIs not connected)
+
+### Tracked Findings Status
+- **`BUG-FIN-001` (Withdrawal Phase 3 Fee Formula `4960` vs `4970`):** Preserved intentionally per constraint (do not alter existing withdrawal fee formulas).
+- **`BUG-FIN-002` (Dual Authorization Same Reviewer):** Enforced in `src/services/financeV2/payoutVerificationService.ts` (`DUAL_AUTHORIZATION_REQUIRED`, `DUAL_AUTHORIZATION_SAME_USER`).
+- **`BUG-FIN-003` (Concurrent Cancel vs Reject CAS):** Present in `withdraw_phase3_suite.ts`; isolated SQLite check documented in `OWNER_FINANCE_VERIFICATION.md`.
+- **`BUG-UI-001` (Finance Workspace Complexity):** Resolved via 5-section `OwnerFinanceCenter` and 4-group `AdvancedAccountingWorkspace`.
+- **`BUG-TS-001` (Pre-existing Frontend Strict TS Errors):** 9 pre-existing strict TS errors remain in 4 untouched legacy files (`ExchangeOperationsWorkspace.tsx`, `AdminPage.tsx`, `ExchangeTradeDetailPage.tsx`, `ExchangeTransactionDetailsPage.tsx`); all Finance Center files have 0 TS errors.
+

@@ -33,17 +33,9 @@ import {
 } from './accounts/FinanceAccountsWorkspace';
 import { FinanceTransactionsWorkspace } from './transactions/FinanceTransactionsWorkspace';
 import { FinancePaymentsWorkspace } from './payments/FinancePaymentsWorkspace';
+import { AdvancedAccountingWorkspace } from './advanced/AdvancedAccountingWorkspace';
 
 const WALLETS_SUB_TABS: FinancialSubTab[] = ['wallets'];
-const ADVANCED_SUB_TABS: FinancialSubTab[] = [
-  'ledger',
-  'reconciliation',
-  'reports',
-  'snapshots',
-  'analytics',
-  'automated',
-  'audit',
-];
 
 interface OwnerFinanceCenterProps {
   onNavigateTab?: (tab: string) => void;
@@ -60,9 +52,6 @@ export const OwnerFinanceCenter: React.FC<OwnerFinanceCenterProps> = ({ onNaviga
   const [accountsMode, setAccountsMode] = useState<'operational' | 'wallets' | 'solvency'>(
     'operational'
   );
-  const [sectionSubTabOverrides, setSectionSubTabOverrides] = useState<
-    Partial<Record<FinanceCenterSection, FinancialSubTab>>
-  >({});
   const [pendingAccountModal, setPendingAccountModal] = useState<AccountsModalRequest>(null);
   const [pendingTransferRequest, setPendingTransferRequest] = useState<{
     accountId?: string;
@@ -130,9 +119,6 @@ export const OwnerFinanceCenter: React.FC<OwnerFinanceCenterProps> = ({ onNaviga
 
   const handleSelectSection = useCallback(
     (section: FinanceCenterSection, initialSubTab?: FinancialSubTab) => {
-      if (initialSubTab) {
-        setSectionSubTabOverrides((prev) => ({ ...prev, [section]: initialSubTab }));
-      }
       if (section === 'accounts') {
         setAccountsMode(initialSubTab === 'wallets' ? 'wallets' : 'operational');
       }
@@ -147,6 +133,9 @@ export const OwnerFinanceCenter: React.FC<OwnerFinanceCenterProps> = ({ onNaviga
         else if (initialSubTab === 'deposits') next.set('sub', 'deposits');
       } else {
         next.delete('sub');
+      }
+      if (section !== 'advanced') {
+        next.delete('view');
       }
       setSearchParams(next);
     },
@@ -287,11 +276,10 @@ export const OwnerFinanceCenter: React.FC<OwnerFinanceCenterProps> = ({ onNaviga
       )}
 
       {activeSection === 'advanced' && (
-        <FinancialManagementWorkspace
+        <AdvancedAccountingWorkspace
           key={`advanced-${currentDiscordId}`}
-          onNavigateTab={onNavigateTab}
-          initialSubTab={sectionSubTabOverrides.advanced || 'ledger'}
-          allowedSubTabs={ADVANCED_SUB_TABS}
+          onNavigateSection={handleSelectSection}
+          onNavigateTab={onNavigateTab ?? (() => {})}
         />
       )}
     </div>

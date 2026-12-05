@@ -362,7 +362,10 @@ async function run() {
   await mount('/owner?tab=finance&section=advanced');
   txt = collectText(renderer.toJSON());
   assert.ok(
-    txt.includes('SCOPED_FMW initial=ledger allowed=ledger,reconciliation,reports,snapshots,analytics,automated,audit')
+    txt.includes('Advanced Accounting') &&
+      txt.includes('Reports & Analytics') &&
+      txt.includes('Security & Audit'),
+    'Advanced section should render AdvancedAccountingWorkspace with progressive-disclosure groups'
   );
 
   await mount('/owner?tab=finance&section=accounts');

@@ -20,6 +20,7 @@
     "test:finance:foundation": "node scripts/test-finance-foundation.cjs",
     "test:finance:accounts": "node scripts/test-finance-accounts.cjs",
     "test:finance:transactions": "node scripts/test-finance-transactions.cjs",
+    "test:finance:final": "node scripts/test-finance-final.cjs",
     "test:security": "ts-node src/test/security_auth_suite.ts",
     "test:escrow": "ts-node src/test/escrow_safety_suite.ts",
     "test:integrity": "ts-node src/test/wallet_ledger_integrity_suite.ts",

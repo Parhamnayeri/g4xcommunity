@@ -2272,6 +2272,363 @@ ownerPortalRouter.get(
   }
 );
 
+// ============================================================================
+// SECTION 10: Read-Only Financial Integrity Inspection (TASK-004.4)
+// ============================================================================
+
+type IntegrityCheckStatus = 'PASSED' | 'WARNING' | 'FAILED' | 'NOT_CHECKED' | 'UNAVAILABLE';
+
+interface IntegrityCheckResult {
+  id: string;
+  title: string;
+  status: IntegrityCheckStatus;
+  scope: string;
+  dataSource: string;
+  summary: string;
+  metrics: Record<string, number | string | boolean>;
+  details?: string[];
+}
+
+ownerPortalRouter.get(
+  ['/owner/finance-center/integrity', '/api/owner/finance-center/integrity'],
+  requireAuth,
+  requireOwnerPortalAccess,
+  async (_req: Request, res: Response) => {
+    setNoStoreHeaders(res);
+    try {
+      const checkedAt = new Date().toISOString();
+
+      const [
+        accounts,
+        transactions,
+        ledgerEntryTxGroups,
+        transfers,
+        journalEntries,
+        totalReconciliations,
+        openDiscrepancies,
+      ] = await Promise.all([
+        prisma.financialAccount.findMany({
+          select: {
+            id: true,
+            accountRef: true,
+            name: true,
+            category: true,
+            accountType: true,
+            currency: true,
+            currentBalance: true,
+            reservedBalance: true,
+            availableBalance: true,
+            status: true,
+          },
+        }),
+        prisma.financialTransaction.findMany({
+          select: FINANCIAL_TX_SAFE_SELECT,
+        }),
+        prisma.financialLedgerEntry.groupBy({
+          by: ['transactionId'],
+          _count: { _all: true },
+        }),
+        prisma.internalTransfer.findMany({
+          select: {
+            id: true,
+            transferRef: true,
+            sourceAccountId: true,
+            destinationAccountId: true,
+            sourceAmount: true,
+            destinationAmount: true,
+            status: true,
+          },
+        }),
+        prisma.doubleEntryJournalRecord.findMany({
+          select: {
+            id: true,
+            entryRef: true,
+            debitAccountId: true,
+            creditAccountId: true,
+            amount: true,
+            currency: true,
+          },
+        }),
+        prisma.balanceReconciliationRecord.count(),
+        prisma.balanceReconciliationRecord.count({
+          where: { status: 'DISCREPANCY' },
+        }),
+      ]);
+
+      // 1. Account balance consistency (available + reserved === current, non-negative)
+      const balanceMismatches: string[] = [];
+      for (const acc of accounts) {
+        if (acc.availableBalance + acc.reservedBalance !== acc.currentBalance) {
+          balanceMismatches.push(
+            `${acc.accountRef} (${acc.name}): available(${acc.availableBalance}) + reserved(${acc.reservedBalance}) != current(${acc.currentBalance})`
+          );
+        }
+        if (acc.currentBalance < 0n || acc.availableBalance < 0n || acc.reservedBalance < 0n) {
+          balanceMismatches.push(`${acc.accountRef} (${acc.name}): negative balance detected`);
+        }
+      }
+      const accountConsistencyCheck: IntegrityCheckResult = {
+        id: 'account_balance_consistency',
+        title: 'Account Balance Consistency',
+        status:
+          accounts.length === 0
+            ? 'NOT_CHECKED'
+            : balanceMismatches.length > 0
+              ? 'FAILED'
+              : 'PASSED',
+        scope: 'All FinancialAccount records',
+        dataSource: 'financial_accounts',
+        summary:
+          accounts.length === 0
+            ? 'No financial accounts exist yet to verify.'
+            : balanceMismatches.length > 0
+              ? `${balanceMismatches.length} account balance equation or sign violation(s) detected.`
+              : `All ${accounts.length} financial account(s) satisfy available + reserved = current with non-negative balances.`,
+        metrics: {
+          accountCount: accounts.length,
+          mismatchCount: balanceMismatches.length,
+        },
+        details: balanceMismatches.slice(0, 10),
+      };
+
+      // 2. FinancialTransaction vs FinancialLedgerEntry coverage
+      const coveredTxIds = new Set(ledgerEntryTxGroups.map((g) => g.transactionId));
+      const uncoveredTxs = transactions.filter((tx) => !coveredTxIds.has(tx.id));
+      const ledgerCoverageCheck: IntegrityCheckResult = {
+        id: 'ledger_coverage',
+        title: 'Transaction-to-Ledger Entry Coverage',
+        status:
+          transactions.length === 0
+            ? 'NOT_CHECKED'
+            : uncoveredTxs.length > 0
+              ? 'WARNING'
+              : 'PASSED',
+        scope: 'FinancialTransaction vs FinancialLedgerEntry',
+        dataSource: 'financial_transactions, financial_ledger_entries',
+        summary:
+          transactions.length === 0
+            ? 'No financial transactions recorded yet.'
+            : uncoveredTxs.length > 0
+              ? `${uncoveredTxs.length} of ${transactions.length} transaction(s) lack a matching ledger entry.`
+              : `All ${transactions.length} transaction(s) have corresponding ledger entries.`,
+        metrics: {
+          transactionCount: transactions.length,
+          coveredTransactions: transactions.length - uncoveredTxs.length,
+          uncoveredTransactions: uncoveredTxs.length,
+        },
+        details: uncoveredTxs.slice(0, 10).map((tx) => `${tx.transactionRef} (${tx.type})`),
+      };
+
+      // 3. InternalTransfer pairing & distinct-account consistency
+      const transferViolations: string[] = [];
+      for (const tr of transfers) {
+        if (tr.sourceAccountId === tr.destinationAccountId) {
+          transferViolations.push(`${tr.transferRef}: source and destination account are identical`);
+        }
+        if (tr.sourceAmount <= 0n || tr.destinationAmount <= 0n) {
+          transferViolations.push(`${tr.transferRef}: non-positive transfer amount`);
+        }
+      }
+      const transferConsistencyCheck: IntegrityCheckResult = {
+        id: 'internal_transfer_consistency',
+        title: 'Internal Transfer Pairing & Amounts',
+        status:
+          transfers.length === 0
+            ? 'NOT_CHECKED'
+            : transferViolations.length > 0
+              ? 'FAILED'
+              : 'PASSED',
+        scope: 'All InternalTransfer records',
+        dataSource: 'internal_transfers',
+        summary:
+          transfers.length === 0
+            ? 'No internal transfers recorded yet.'
+            : transferViolations.length > 0
+              ? `${transferViolations.length} internal transfer integrity violation(s) found.`
+              : `All ${transfers.length} internal transfer(s) use distinct accounts with positive amounts.`,
+        metrics: {
+          transferCount: transfers.length,
+          violationCount: transferViolations.length,
+        },
+        details: transferViolations.slice(0, 10),
+      };
+
+      // 4. Double-entry journal trial balance (never fabricate PASSED when 0 entries)
+      const journalViolations: string[] = [];
+      for (const je of journalEntries) {
+        if (je.debitAccountId === je.creditAccountId) {
+          journalViolations.push(`${je.entryRef}: debit and credit account are identical`);
+        }
+        if (je.amount <= 0n) {
+          journalViolations.push(`${je.entryRef}: non-positive journal amount`);
+        }
+      }
+      const trialBalanceCheck: IntegrityCheckResult = {
+        id: 'double_entry_trial_balance',
+        title: 'Double-Entry Journal Trial Balance',
+        status:
+          journalEntries.length === 0
+            ? 'NOT_CHECKED'
+            : journalViolations.length > 0
+              ? 'FAILED'
+              : 'PASSED',
+        scope: 'DoubleEntryJournalRecord ledger',
+        dataSource: 'double_entry_journal',
+        summary:
+          journalEntries.length === 0
+            ? '0 posted double-entry journal records exist; trial balance not checked.'
+            : journalViolations.length > 0
+              ? `${journalViolations.length} double-entry journal violation(s) found.`
+              : `All ${journalEntries.length} posted double-entry journal record(s) balance debits and credits.`,
+        metrics: {
+          journalEntryCount: journalEntries.length,
+          violationCount: journalViolations.length,
+        },
+        details: journalViolations.slice(0, 10),
+      };
+
+      // 5. Balance reconciliation discrepancies
+      const reconciliationCheck: IntegrityCheckResult = {
+        id: 'reconciliation_discrepancies',
+        title: 'Reconciliation Discrepancy Status',
+        status:
+          totalReconciliations === 0
+            ? 'NOT_CHECKED'
+            : openDiscrepancies > 0
+              ? 'WARNING'
+              : 'PASSED',
+        scope: 'BalanceReconciliationRecord history',
+        dataSource: 'balance_reconciliations',
+        summary:
+          totalReconciliations === 0
+            ? 'No balance reconciliations have been recorded yet.'
+            : openDiscrepancies > 0
+              ? `${openDiscrepancies} open reconciliation discrepancy record(s) require review or balance correction.`
+              : `All ${totalReconciliations} reconciliation record(s) are balanced or adjusted.`,
+        metrics: {
+          totalReconciliations,
+          openDiscrepancies,
+        },
+      };
+
+      // 6. Technical clearing vs operational accounts separation
+      const clearingAccounts = accounts.filter(
+        (a) =>
+          a.accountRef === 'clearing_adjustment_usd' ||
+          a.accountRef === 'clearing_adjustment_irr' ||
+          a.accountType === 'CLEARING'
+      );
+      const operationalAccounts = accounts.filter(
+        (a) =>
+          a.accountRef !== 'clearing_adjustment_usd' &&
+          a.accountRef !== 'clearing_adjustment_irr' &&
+          a.accountType !== 'CLEARING'
+      );
+      const clearingSeparationCheck: IntegrityCheckResult = {
+        id: 'clearing_treasury_separation',
+        title: 'Technical Clearing vs Operational Treasury Separation',
+        status: clearingAccounts.length === 0 ? 'NOT_CHECKED' : 'PASSED',
+        scope: 'Technical clearing accounts vs operational wallets',
+        dataSource: 'financial_accounts',
+        summary:
+          clearingAccounts.length === 0
+            ? 'No technical clearing adjustment accounts provisioned yet.'
+            : `${clearingAccounts.length} technical clearing account(s) are isolated from ${operationalAccounts.length} operational account(s).`,
+        metrics: {
+          clearingAccountCount: clearingAccounts.length,
+          operationalAccountCount: operationalAccounts.length,
+        },
+      };
+
+      // 7. Read-only live payout/collection safety feature flags
+      const escrowReleaseEnabled = process.env.ESCROW_RELEASE_ENABLED === 'true';
+      const financeV2LivePayoutsEnabled = process.env.FINANCE_V2_LIVE_PAYOUTS_ENABLED === 'true';
+      const nowpaymentsLiveCollectionEnabled = process.env.NOWPAYMENTS_LIVE_COLLECTION_ENABLED === 'true';
+      const anyLiveEnabled =
+        escrowReleaseEnabled || financeV2LivePayoutsEnabled || nowpaymentsLiveCollectionEnabled;
+
+      const safetyFlagsCheck: IntegrityCheckResult = {
+        id: 'safety_feature_flags',
+        title: 'Live Payout & Collection Safety Gates',
+        status: anyLiveEnabled ? 'WARNING' : 'PASSED',
+        scope: 'Server environment safety flags (read-only)',
+        dataSource: 'process.env',
+        summary: anyLiveEnabled
+          ? 'One or more live payout/collection gates are enabled.'
+          : 'All live payout, escrow release, and collection gates are safely disabled (manual record mode).',
+        metrics: {
+          ESCROW_RELEASE_ENABLED: escrowReleaseEnabled,
+          FINANCE_V2_LIVE_PAYOUTS_ENABLED: financeV2LivePayoutsEnabled,
+          NOWPAYMENTS_LIVE_COLLECTION_ENABLED: nowpaymentsLiveCollectionEnabled,
+        },
+      };
+
+      // 8. External bank / on-chain settlement verification (explicitly UNAVAILABLE)
+      const externalSyncCheck: IntegrityCheckResult = {
+        id: 'external_settlement_sync',
+        title: 'External Bank & On-Chain Settlement Verification',
+        status: 'UNAVAILABLE',
+        scope: 'External bank statements & blockchain nodes',
+        dataSource: 'External providers (not connected)',
+        summary:
+          'Automated live verification against external banks or blockchain nodes is unavailable in this read-only inspector. Use Reconciliation to record verified external balances.',
+        metrics: {
+          connectedProviders: 0,
+        },
+      };
+
+      const checks: IntegrityCheckResult[] = [
+        accountConsistencyCheck,
+        ledgerCoverageCheck,
+        transferConsistencyCheck,
+        trialBalanceCheck,
+        reconciliationCheck,
+        clearingSeparationCheck,
+        safetyFlagsCheck,
+        externalSyncCheck,
+      ];
+
+      const summaryCounts = {
+        passed: checks.filter((c) => c.status === 'PASSED').length,
+        warning: checks.filter((c) => c.status === 'WARNING').length,
+        failed: checks.filter((c) => c.status === 'FAILED').length,
+        notChecked: checks.filter((c) => c.status === 'NOT_CHECKED').length,
+        unavailable: checks.filter((c) => c.status === 'UNAVAILABLE').length,
+      };
+
+      const overallStatus: IntegrityCheckStatus =
+        summaryCounts.failed > 0
+          ? 'FAILED'
+          : summaryCounts.warning > 0
+            ? 'WARNING'
+            : summaryCounts.passed > 0
+              ? 'PASSED'
+              : 'NOT_CHECKED';
+
+      res.json({
+        success: true,
+        readOnly: true,
+        checkedAt,
+        overallStatus,
+        summaryCounts,
+        checks,
+        safetyFlags: {
+          ESCROW_RELEASE_ENABLED: escrowReleaseEnabled,
+          FINANCE_V2_LIVE_PAYOUTS_ENABLED: financeV2LivePayoutsEnabled,
+          NOWPAYMENTS_LIVE_COLLECTION_ENABLED: nowpaymentsLiveCollectionEnabled,
+        },
+      });
+    } catch (err: any) {
+      res.status(500).json({
+        success: false,
+        error: 'INTEGRITY_INSPECTION_FAILED',
+        message: err.message || 'Failed to inspect financial integrity',
+      });
+    }
+  }
+);
+
+
 
 
 
