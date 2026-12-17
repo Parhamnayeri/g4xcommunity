@@ -6,32 +6,52 @@
  */
 
 :root {
-  /* Deep Obsidian Canvas & Elevated Dark Slate Surfaces */
-  --bg-main: #09090b;
-  --bg-canvas: #09090b;
-  --bg-surface: #13151c;
-  --bg-surface-elevated: #181b24;
-  --bg-surface-hover: #1f2330;
-  --bg-card: #13151c;
-  --bg-input: #0d0f15;
-  --bg-modal: #14161f;
+  /* G4X Gaming Services — Authoritative Tokens */
+  --g4x-bg: #0B0C10;
+  --g4x-sidebar: #0E0F14;
+  --g4x-surface: #14151B;
+  --g4x-card: #191A21;
+  --g4x-elevated: #20212A;
+  --g4x-border: #292A33;
+  --g4x-gold: #D6A600;
+  --g4x-gold-hover: #E5B800;
+  --g4x-success: #36C98F;
+  --g4x-warning: #F5B942;
+  --g4x-error: #F87171;
+  --g4x-info: #38BDF8;
+  --g4x-purple: #A78BFA;
+  --g4x-text-primary: #F4F4F5;
+  --g4x-text-secondary: #A1A1AA;
+  --g4x-text-muted: #71717A;
+
+  /* Deep Obsidian Canvas & Elevated Dark Slate Glass Surfaces (Glassmorphic) */
+  --bg-main: transparent;
+  --bg-canvas: transparent;
+  --bg-surface: rgba(20, 21, 27, 0.65);
+  --bg-surface-elevated: rgba(32, 33, 42, 0.75);
+  --bg-surface-hover: rgba(40, 42, 54, 0.85);
+  --bg-card: rgba(25, 26, 33, 0.65);
+  --bg-input: rgba(18, 19, 26, 0.65);
+  --bg-modal: rgba(25, 26, 33, 0.92);
   --bg-modal-backdrop: rgba(5, 6, 10, 0.82);
 
-  /* Primary Accent: Neon Yellow */
-  --accent-yellow: #facc15;
-  --accent-yellow-hover: #eab308;
-  --accent-yellow-glow: rgba(250, 204, 21, 0.35);
+  /* Primary Accent: Premium Gold */
+  --accent-gold: #D6A600;
+  --accent-gold-hover: #E5B800;
+  --accent-yellow: #D6A600;
+  --accent-yellow-hover: #E5B800;
+  --accent-yellow-glow: rgba(214, 166, 0, 0.35);
 
   /* Backward-compatible alias for existing accent-lime usage */
-  --accent-lime: #facc15;
-  --accent-lime-hover: #eab308;
-  --accent-lime-glow: rgba(250, 204, 21, 0.35);
+  --accent-lime: #D6A600;
+  --accent-lime-hover: #E5B800;
+  --accent-lime-glow: rgba(214, 166, 0, 0.35);
 
   /* Secondary Accent: Electric Purple */
-  --primary-purple: #8b5cf6;
-  --primary-purple-hover: #7c3aed;
-  --primary-purple-glow: rgba(139, 92, 246, 0.35);
-  --purple-glow: rgba(139, 92, 246, 0.35);
+  --primary-purple: #A78BFA;
+  --primary-purple-hover: #8B5CF6;
+  --primary-purple-glow: rgba(167, 139, 250, 0.35);
+  --purple-glow: rgba(167, 139, 250, 0.35);
 
   /* Typography & High-Contrast Neutral Scale */
   --text-primary: #f9fafb;

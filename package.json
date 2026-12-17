@@ -130,6 +130,7 @@
     "express": "^4.18.3",
     "express-session": "^1.19.0",
     "js-sha3": "^0.13.0",
+    "lucide-react": "^0.574.0",
     "node-cron": "^3.0.3",
     "prisma": "6.19.3",
     "react": "^18.3.1",
