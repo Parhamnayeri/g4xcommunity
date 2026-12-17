@@ -1,10 +1,12 @@
 import React, { useState } from 'react';
 import { Eye, EyeOff, ArrowDown, ArrowUp, ChevronDown, ChevronUp, Shield, Clock, CheckCircle2, TrendingUp } from 'lucide-react';
 import { WalletBalanceData, WalletBreakdownData } from '../../../types/wallet';
+import { formatUsdDisplay } from '../../../utils/financialAmountUtils';
 
 interface WalletBalanceOverviewProps {
   wallet: WalletBalanceData;
   breakdown?: WalletBreakdownData;
+  canDeposit?: boolean;
   onDepositClick: () => void;
   onWithdrawClick: () => void;
 }
@@ -12,15 +14,16 @@ interface WalletBalanceOverviewProps {
 export const WalletBalanceOverview: React.FC<WalletBalanceOverviewProps> = ({
   wallet,
   breakdown: _breakdown,
+  canDeposit = true,
   onDepositClick,
   onWithdrawClick,
 }) => {
   const [showBalance, setShowBalance] = useState(true);
   const [showDetails, setShowDetails] = useState(false);
 
-  // Available display amount
-  const displayAmount = showBalance ? (wallet?.availableUsd || '$1,250.00') : '••••••••';
-  const rawCents = wallet?.availableCents ?? 125000;
+  // Authoritative available display amount (never fabricate fallback balances)
+  const displayAmount = showBalance ? formatUsdDisplay(wallet?.availableUsd) : '••••••••';
+  const rawCents = wallet?.availableCents ?? 0;
   const usdtApprox = showBalance ? (rawCents / 100).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) : '•••••';
 
   return (
@@ -104,25 +107,6 @@ export const WalletBalanceOverview: React.FC<WalletBalanceOverviewProps> = ({
             >
               {displayAmount}
             </span>
-
-            {/* Trend Badge matching reference */}
-            <div
-              style={{
-                display: 'inline-flex',
-                alignItems: 'center',
-                gap: '0.3rem',
-                padding: '0.25rem 0.65rem',
-                borderRadius: '999px',
-                backgroundColor: 'rgba(245, 185, 66, 0.14)',
-                border: '1px solid rgba(245, 185, 66, 0.35)',
-                color: '#F5B942',
-                fontSize: '0.78rem',
-                fontWeight: 800,
-                letterSpacing: '0.02em',
-              }}
-            >
-              <span>↑ +12%</span>
-            </div>
           </div>
 
           {/* Equivalent Currency Subtitle */}
@@ -154,42 +138,45 @@ export const WalletBalanceOverview: React.FC<WalletBalanceOverviewProps> = ({
           className="wallet-action-buttons"
         >
           {/* Deposit Button (Primary Violet Pill) */}
-          <button
-            type="button"
-            onClick={onDepositClick}
-            className="btn-wallet-deposit"
-            style={{
-              display: 'inline-flex',
-              alignItems: 'center',
-              gap: '0.55rem',
-              padding: '0.75rem 1.6rem',
-              borderRadius: '12px',
-              background: 'linear-gradient(135deg, #8B5CF6 0%, #6D28D9 100%)',
-              color: '#FFFFFF',
-              border: 'none',
-              fontWeight: 800,
-              fontSize: '0.92rem',
-              cursor: 'pointer',
-              boxShadow: '0 6px 20px rgba(124, 58, 237, 0.45)',
-              transition: 'all 0.2s cubic-bezier(0.16, 1, 0.3, 1)',
-            }}
-            onMouseEnter={(e) => {
-              e.currentTarget.style.transform = 'translateY(-2px)';
-              e.currentTarget.style.boxShadow = '0 8px 26px rgba(139, 92, 246, 0.65)';
-            }}
-            onMouseLeave={(e) => {
-              e.currentTarget.style.transform = 'translateY(0)';
-              e.currentTarget.style.boxShadow = '0 6px 20px rgba(124, 58, 237, 0.45)';
-            }}
-          >
-            <ArrowDown size={17} strokeWidth={2.5} />
-            <span>Deposit</span>
-          </button>
+          {canDeposit && (
+            <button
+              type="button"
+              onClick={onDepositClick}
+              className="btn-wallet-deposit"
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: '0.55rem',
+                padding: '0.75rem 1.75rem',
+                borderRadius: '12px',
+                background: 'linear-gradient(135deg, #8B5CF6 0%, #6D28D9 100%)',
+                color: '#FFFFFF',
+                border: 'none',
+                fontWeight: 800,
+                fontSize: '0.92rem',
+                cursor: 'pointer',
+                boxShadow: '0 6px 20px rgba(124, 58, 237, 0.45)',
+                transition: 'all 0.2s cubic-bezier(0.16, 1, 0.3, 1)',
+              }}
+              onMouseEnter={(e) => {
+                e.currentTarget.style.transform = 'translateY(-2px)';
+                e.currentTarget.style.boxShadow = '0 8px 26px rgba(139, 92, 246, 0.65)';
+              }}
+              onMouseLeave={(e) => {
+                e.currentTarget.style.transform = 'translateY(0)';
+                e.currentTarget.style.boxShadow = '0 6px 20px rgba(124, 58, 237, 0.45)';
+              }}
+            >
+              <ArrowDown size={17} strokeWidth={2.5} />
+              <span>Deposit</span>
+            </button>
+          )}
 
           {/* Withdraw Button (Dark Translucent with subtle border) */}
           <button
             type="button"
             onClick={onWithdrawClick}
+            disabled={Boolean(wallet?.isFrozen)}
             className="btn-wallet-withdraw"
             style={{
               display: 'inline-flex',
@@ -198,20 +185,23 @@ export const WalletBalanceOverview: React.FC<WalletBalanceOverviewProps> = ({
               padding: '0.75rem 1.6rem',
               borderRadius: '12px',
               backgroundColor: 'rgba(255, 255, 255, 0.04)',
-              color: '#FFFFFF',
+              color: wallet?.isFrozen ? '#71717A' : '#FFFFFF',
               border: '1.5px solid rgba(255, 255, 255, 0.15)',
               fontWeight: 700,
               fontSize: '0.92rem',
-              cursor: 'pointer',
+              cursor: wallet?.isFrozen ? 'not-allowed' : 'pointer',
+              opacity: wallet?.isFrozen ? 0.6 : 1,
               transition: 'all 0.2s ease',
             }}
             onMouseEnter={(e) => {
+              if (wallet?.isFrozen) return;
               e.currentTarget.style.borderColor = '#D6A600';
               e.currentTarget.style.color = '#D6A600';
               e.currentTarget.style.backgroundColor = 'rgba(214, 166, 0, 0.08)';
               e.currentTarget.style.boxShadow = '0 4px 16px rgba(214, 166, 0, 0.25)';
             }}
             onMouseLeave={(e) => {
+              if (wallet?.isFrozen) return;
               e.currentTarget.style.borderColor = 'rgba(255, 255, 255, 0.15)';
               e.currentTarget.style.color = '#FFFFFF';
               e.currentTarget.style.backgroundColor = 'rgba(255, 255, 255, 0.04)';
@@ -219,7 +209,7 @@ export const WalletBalanceOverview: React.FC<WalletBalanceOverviewProps> = ({
             }}
           >
             <ArrowUp size={17} strokeWidth={2.5} />
-            <span>Withdraw</span>
+            <span>{wallet?.isFrozen ? 'Withdrawals Frozen' : 'Withdraw'}</span>
           </button>
         </div>
       </div>
@@ -259,7 +249,10 @@ export const WalletBalanceOverview: React.FC<WalletBalanceOverviewProps> = ({
         </button>
 
         <span style={{ fontSize: '0.72rem', color: '#71717A' }}>
-          Updated: {new Date(wallet?.updatedAt || Date.now()).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+          Updated:{' '}
+          {wallet?.updatedAt
+            ? new Date(wallet.updatedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+            : '—'}
         </span>
       </div>
 
@@ -289,7 +282,7 @@ export const WalletBalanceOverview: React.FC<WalletBalanceOverviewProps> = ({
               <span>Reserved Escrow</span>
             </div>
             <div style={{ fontSize: '1.2rem', fontWeight: 800, color: '#F5B942' }}>
-              {showBalance ? (wallet?.reservedUsd || '$150.00') : '••••'}
+              {showBalance ? formatUsdDisplay(wallet?.reservedUsd) : '••••'}
             </div>
             <div style={{ fontSize: '0.7rem', color: '#71717A', marginTop: '0.2rem' }}>
               Locked in active runs
@@ -310,7 +303,7 @@ export const WalletBalanceOverview: React.FC<WalletBalanceOverviewProps> = ({
               <span>Pending Earnings</span>
             </div>
             <div style={{ fontSize: '1.2rem', fontWeight: 800, color: '#38BDF8' }}>
-              {showBalance ? (wallet?.pendingEarningsUsd || '$350.00') : '••••'}
+              {showBalance ? formatUsdDisplay(wallet?.pendingEarningsUsd) : '••••'}
             </div>
             <div style={{ fontSize: '0.7rem', color: '#71717A', marginTop: '0.2rem' }}>
               Awaiting verification
@@ -331,10 +324,10 @@ export const WalletBalanceOverview: React.FC<WalletBalanceOverviewProps> = ({
               <span>Confirmed Earnings</span>
             </div>
             <div style={{ fontSize: '1.2rem', fontWeight: 800, color: '#36C98F' }}>
-              {showBalance ? (wallet?.confirmedEarningsUsd || '$1,250.00') : '••••'}
+              {showBalance ? formatUsdDisplay(wallet?.confirmedEarningsUsd) : '••••'}
             </div>
             <div style={{ fontSize: '0.7rem', color: '#71717A', marginTop: '0.2rem' }}>
-              Audited & available
+              Audited &amp; available
             </div>
           </div>
 
@@ -352,7 +345,7 @@ export const WalletBalanceOverview: React.FC<WalletBalanceOverviewProps> = ({
               <span>Lifetime Earnings</span>
             </div>
             <div style={{ fontSize: '1.2rem', fontWeight: 800, color: '#A78BFA' }}>
-              {showBalance ? (wallet?.lifetimeEarnedUsd || '$4,850.00') : '••••'}
+              {showBalance ? formatUsdDisplay(wallet?.lifetimeEarnedUsd) : '••••'}
             </div>
             <div style={{ fontSize: '0.7rem', color: '#71717A', marginTop: '0.2rem' }}>
               All-time platform volume

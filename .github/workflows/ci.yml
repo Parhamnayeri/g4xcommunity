@@ -139,6 +139,9 @@ jobs:
       - name: Run Exchange frontend behavioral & navigation suite
         run: npm run test:exchange:frontend
 
+      - name: Run TASK-005.1 frontend functional parity & safety suite
+        run: npm run test:frontend:remediation
+
       - name: Run Owner Finance Center foundation suite
         run: npm run test:finance:foundation
 

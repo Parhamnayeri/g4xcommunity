@@ -9,8 +9,12 @@ import {
 /**
  * Fetch the public published rules and policies document.
  */
-export async function fetchPublicPolicy(): Promise<PublicPolicyResponse> {
-  return await apiRequest<PublicPolicyResponse>('/api/public/rules');
+export async function fetchPublicPolicy(
+  options?: { signal?: AbortSignal }
+): Promise<PublicPolicyResponse> {
+  return await apiRequest<PublicPolicyResponse>('/api/public/rules', {
+    signal: options?.signal,
+  });
 }
 
 /**

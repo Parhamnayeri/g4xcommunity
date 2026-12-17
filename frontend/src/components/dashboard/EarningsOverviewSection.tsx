@@ -5,16 +5,29 @@ import { EarningsOverviewChartData } from '../../types/dashboard';
 
 interface EarningsOverviewSectionProps {
   chartData?: EarningsOverviewChartData | null;
-  onRangeChange?: (range: '30d' | '90d' | 'all') => void;
+  onRangeChange?: (range: '7d' | '30d' | '90d' | 'all') => void;
 }
 
 export const EarningsOverviewSection: React.FC<EarningsOverviewSectionProps> = ({
   chartData,
   onRangeChange,
 }) => {
-  const [activeRange, setActiveRange] = useState<'30D' | '90D' | 'All'>('30D');
+  const [activeRange, setActiveRange] = useState<'7D' | '30D' | '90D' | 'All'>('30D');
   const [hoveredPoint, setHoveredPoint] = useState<ChartDataPoint | null>(null);
   const [tooltipPos, setTooltipPos] = useState<{ x: number; y: number } | null>(null);
+
+  React.useEffect(() => {
+    if (!chartData?.range) return;
+    const mapped =
+      chartData.range === '7d'
+        ? '7D'
+        : chartData.range === '90d'
+          ? '90D'
+          : chartData.range === 'all'
+            ? 'All'
+            : '30D';
+    setActiveRange(mapped);
+  }, [chartData?.range]);
 
   const dataset = useMemo(() => {
     const points: ChartDataPoint[] = Array.isArray(chartData?.points)
@@ -28,7 +41,15 @@ export const EarningsOverviewSection: React.FC<EarningsOverviewSectionProps> = (
       : [];
 
     return {
-      periodLabel: chartData?.periodLabel || (activeRange === '90D' ? 'Last 90 Days' : activeRange === 'All' ? 'All-Time Revenue' : 'Last 30 Days'),
+      periodLabel:
+        chartData?.periodLabel ||
+        (activeRange === '7D'
+          ? 'Last 7 Days'
+          : activeRange === '90D'
+            ? 'Last 90 Days'
+            : activeRange === 'All'
+              ? 'All-Time Revenue'
+              : 'Last 30 Days'),
       totalEarnings: chartData?.currentPeriodTotalUsd || '$0.00',
       growthPercentage: chartData?.growthPercentage || '0%',
       growthPositive: chartData?.growthDirection !== 'down',
@@ -86,11 +107,11 @@ export const EarningsOverviewSection: React.FC<EarningsOverviewSectionProps> = (
 
   const yTicks = [0, Math.round(maxVal * 0.33), Math.round(maxVal * 0.66), maxVal];
 
-  const handleRangeClick = (range: '30D' | '90D' | 'All') => {
+  const handleRangeClick = (range: '7D' | '30D' | '90D' | 'All') => {
     setActiveRange(range);
     setHoveredPoint(null);
     if (onRangeChange) {
-      onRangeChange(range === '90D' ? '90d' : range === 'All' ? 'all' : '30d');
+      onRangeChange(range === '7D' ? '7d' : range === '90D' ? '90d' : range === 'All' ? 'all' : '30d');
     }
   };
 
@@ -148,7 +169,7 @@ export const EarningsOverviewSection: React.FC<EarningsOverviewSectionProps> = (
             gap: '3px',
           }}
         >
-          {(['30D', '90D', 'All'] as const).map((range) => {
+          {(['7D', '30D', '90D', 'All'] as const).map((range) => {
             const isActive = activeRange === range;
             return (
               <button

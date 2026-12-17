@@ -102,13 +102,13 @@ export const ExchangeOperationsWorkspace: React.FC = () => {
   // Settlements Data
   const [settlements, setSettlements] = useState<ExchangeSettlementItem[]>([]);
   const [settlementsTotal, setSettlementsTotal] = useState(0);
-  const [settlementsPage, setSettlementsPage] = useState(1);
+  const [_settlementsPage, setSettlementsPage] = useState(1);
   const [loadingSettlements, setLoadingSettlements] = useState(false);
 
   // Audit Logs Data
   const [auditLogs, setAuditLogs] = useState<any[]>([]);
   const [auditLogsTotal, setAuditLogsTotal] = useState(0);
-  const [auditLogsPage, setAuditLogsPage] = useState(1);
+  const [_auditLogsPage, setAuditLogsPage] = useState(1);
   const [loadingAudit, setLoadingAudit] = useState(false);
 
   // ─── Data Loaders ──────────────────────────────────────────────────────────

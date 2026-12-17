@@ -43,6 +43,13 @@ export const DashboardLayout: React.FC = () => {
     setNotifications((prev) => prev.map((n) => ({ ...n, read: true })));
   };
 
+  React.useEffect(() => {
+    setIsMobileOpen(false);
+    setRewardsOpen(false);
+    setSearchQuery('');
+    setNotifications([]);
+  }, [user?.discordId]);
+
   if (status === 'loading') {
     return (
       <div style={{ display: 'flex', flexDirection: 'column', minHeight: '100vh' }}>
@@ -148,7 +155,12 @@ export const DashboardLayout: React.FC = () => {
         </main>
       </div>
 
-      {rewardsOpen && <RewardsModal onClose={() => setRewardsOpen(false)} />}
+      {rewardsOpen && (
+        <RewardsModal
+          advertiserRank={user?.advertiserRank}
+          onClose={() => setRewardsOpen(false)}
+        />
+      )}
 
       <style>{`
         @media (max-width: 768px) {

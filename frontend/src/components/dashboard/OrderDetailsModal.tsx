@@ -161,31 +161,48 @@ export const OrderDetailsModal: React.FC<OrderDetailsModalProps> = ({ order, onC
             </div>
           </div>
 
-          {/* Progress Bar */}
+          {/* Progress Bar (authoritative run progress only) */}
           <div>
             <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.75rem', marginBottom: '4px' }}>
               <span style={{ color: '#A1A1AA' }}>Execution Progress</span>
-              <span style={{ color: '#D6A600', fontWeight: 800 }}>{order.progressPercentage}%</span>
+              <span style={{ color: order.progressPercentage !== null ? '#D6A600' : '#71717A', fontWeight: 800 }}>
+                {order.progressPercentage !== null ? `${order.progressPercentage}%` : 'Not tracked by run count'}
+              </span>
             </div>
-            <div
-              style={{
-                width: '100%',
-                height: '6px',
-                borderRadius: '999px',
-                backgroundColor: '#14151B',
-                overflow: 'hidden',
-                border: '1px solid #292A33',
-              }}
-            >
+            {order.progressPercentage !== null ? (
               <div
                 style={{
-                  width: `${order.progressPercentage}%`,
-                  height: '100%',
-                  backgroundColor: '#D6A600',
+                  width: '100%',
+                  height: '6px',
                   borderRadius: '999px',
+                  backgroundColor: '#14151B',
+                  overflow: 'hidden',
+                  border: '1px solid #292A33',
                 }}
-              />
-            </div>
+              >
+                <div
+                  style={{
+                    width: `${Math.max(0, Math.min(100, order.progressPercentage))}%`,
+                    height: '100%',
+                    backgroundColor: '#D6A600',
+                    borderRadius: '999px',
+                  }}
+                />
+              </div>
+            ) : (
+              <div
+                style={{
+                  fontSize: '0.72rem',
+                  color: '#71717A',
+                  padding: '0.4rem 0.65rem',
+                  backgroundColor: '#14151B',
+                  borderRadius: '8px',
+                  border: '1px solid #292A33',
+                }}
+              >
+                Run count telemetry unavailable for this order type.
+              </div>
+            )}
           </div>
 
           {/* Customer & Discord Details */}

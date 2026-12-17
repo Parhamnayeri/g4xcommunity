@@ -1,36 +1,74 @@
-import React, { useEffect, useState, useMemo } from 'react';
+import React, { useEffect, useState, useMemo, useCallback, useRef } from 'react';
 import { fetchPublicPolicy } from '../services/policy';
 import { PolicyVersion } from '../types/policy';
-import { DEFAULT_PUBLIC_POLICY } from '../utils/defaultPublicPolicy';
+import { LoadingState } from '../components/ui/LoadingState';
+import { ErrorState } from '../components/ui/ErrorState';
 
 export const RulesPage: React.FC = () => {
-  const [policy, setPolicy] = useState<PolicyVersion>(DEFAULT_PUBLIC_POLICY);
+  const [policy, setPolicy] = useState<PolicyVersion | null>(null);
+  const [loading, setLoading] = useState<boolean>(true);
+  const [error, setError] = useState<string | null>(null);
   const [copiedSection, setCopiedSection] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [selectedCategory, setSelectedCategory] = useState<string>('all');
+  const requestGenRef = useRef(0);
+  const abortRef = useRef<AbortController | null>(null);
+
+  const loadPolicy = useCallback(async () => {
+    if (abortRef.current) {
+      abortRef.current.abort();
+    }
+    const controller = new AbortController();
+    abortRef.current = controller;
+    const reqGen = ++requestGenRef.current;
+
+    setLoading(true);
+    setError(null);
+
+    try {
+      const res = await fetchPublicPolicy({ signal: controller.signal });
+      if (reqGen !== requestGenRef.current || controller.signal.aborted) return;
+
+      if (res && res.success && res.policy && Array.isArray(res.policy.sections)) {
+        if (res.policy.status && res.policy.status !== 'PUBLISHED') {
+          setPolicy(null);
+          setError('No active published policy version is currently available.');
+        } else {
+          setPolicy(res.policy);
+        }
+      } else {
+        setPolicy(null);
+        setError('No active published policy document was returned by the server.');
+      }
+    } catch (err: unknown) {
+      if (
+        (err instanceof Error && err.name === 'AbortError') ||
+        reqGen !== requestGenRef.current ||
+        controller.signal.aborted
+      ) {
+        return;
+      }
+      setPolicy(null);
+      setError(
+        err instanceof Error
+          ? err.message
+          : 'Unable to load the authoritative G4X Policy & Rules document.'
+      );
+    } finally {
+      if (reqGen === requestGenRef.current && !controller.signal.aborted) {
+        setLoading(false);
+      }
+    }
+  }, []);
 
   useEffect(() => {
-    let isMounted = true;
-    fetchPublicPolicy()
-      .then((res) => {
-        if (isMounted) {
-          if (res.success && res.policy && res.policy.sections && res.policy.sections.length > 0) {
-            setPolicy(res.policy);
-          } else {
-            setPolicy(DEFAULT_PUBLIC_POLICY);
-          }
-        }
-      })
-      .catch(() => {
-        if (isMounted) {
-          setPolicy(DEFAULT_PUBLIC_POLICY);
-        }
-      });
-
+    void loadPolicy();
     return () => {
-      isMounted = false;
+      if (abortRef.current) {
+        abortRef.current.abort();
+      }
     };
-  }, []);
+  }, [loadPolicy]);
 
   const handleCopyLink = (sectionKey: string) => {
     const url = `${window.location.origin}/rules#${sectionKey}`;
@@ -41,7 +79,7 @@ export const RulesPage: React.FC = () => {
   };
 
   const formattedEffectiveDate = useMemo(() => {
-    if (!policy?.effectiveDate) return 'February 15, 2026';
+    if (!policy?.effectiveDate) return 'Effective date unavailable';
     try {
       return new Date(policy.effectiveDate).toLocaleDateString('en-US', {
         year: 'numeric',
@@ -54,7 +92,7 @@ export const RulesPage: React.FC = () => {
   }, [policy?.effectiveDate]);
 
   const activeSections = useMemo(() => {
-    return (policy?.sections || DEFAULT_PUBLIC_POLICY.sections).filter((s) => s.isActive);
+    return (policy?.sections || []).filter((s) => s.isActive);
   }, [policy]);
 
   // Filter sections based on search query and category
@@ -151,6 +189,29 @@ export const RulesPage: React.FC = () => {
         };
     }
   };
+
+  if (loading) {
+    return (
+      <div style={{ minHeight: '70vh', display: 'flex', alignItems: 'center', justifyContent: 'center', padding: '3rem 1rem' }}>
+        <LoadingState message="Loading official G4X Policy & Rules..." />
+      </div>
+    );
+  }
+
+  if (error || !policy) {
+    return (
+      <div style={{ minHeight: '70vh', display: 'flex', alignItems: 'center', justifyContent: 'center', padding: '3rem 1rem' }}>
+        <ErrorState
+          title="Official Policy & Rules Unavailable"
+          message={
+            error ||
+            'The authoritative published policy document could not be loaded right now. Please try again.'
+          }
+          onRetry={() => void loadPolicy()}
+        />
+      </div>
+    );
+  }
 
   return (
     <div
@@ -335,10 +396,10 @@ export const RulesPage: React.FC = () => {
               boxShadow: '0 8px 24px rgba(0, 0, 0, 0.35)',
             }}
           >
-            <span><strong style={{ color: '#fbbf24' }}>✦</strong> Interactive Search Policy</span>
-            <span><strong style={{ color: '#c084fc' }}>✦</strong> 6 Core Sections</span>
-            <span><strong style={{ color: '#38bdf8' }}>✦</strong> Last Updated: <strong style={{ color: '#ffffff' }}>{formattedEffectiveDate}</strong></span>
-            <span><strong style={{ color: '#a3e635' }}>✦</strong> Version {policy?.versionNumber || 1}.0 Verified</span>
+            <span><strong style={{ color: '#fbbf24' }}>✦</strong> {policy.title}</span>
+            <span><strong style={{ color: '#c084fc' }}>✦</strong> {activeSections.length} Active Sections</span>
+            <span><strong style={{ color: '#38bdf8' }}>✦</strong> Effective: <strong style={{ color: '#ffffff' }}>{formattedEffectiveDate}</strong></span>
+            <span><strong style={{ color: '#a3e635' }}>✦</strong> Version {policy.versionNumber}.0 Published</span>
             <button
               type="button"
               onClick={() => window.print()}

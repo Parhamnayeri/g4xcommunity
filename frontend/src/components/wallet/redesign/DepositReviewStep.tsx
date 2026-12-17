@@ -36,7 +36,7 @@ export const DepositReviewStep: React.FC<DepositReviewStepProps> = ({
           secondaryAmount: cardData.quote ? `${cardData.quote.totalIrtAmount.toLocaleString()} Toman` : 'Calculating...',
           detailLabel: 'Tracking Ref / Payer Card',
           detailVal: `#${cardData.evidenceRef} • Card *${cardData.senderCardLast4}`,
-          receipt: cardData.receiptPreview ? 'Attached & Ready' : 'None',
+          receipt: cardData.receiptFileKey ? 'Uploaded & Verified' : 'Missing Server Upload',
           processingTime: '10–25 minutes (Fast Verification)',
         };
       case 'crypto': {

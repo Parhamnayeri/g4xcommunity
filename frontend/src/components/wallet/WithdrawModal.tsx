@@ -28,12 +28,15 @@ export const WithdrawModal: React.FC<WithdrawModalProps> = ({
   const [notes, setNotes] = useState<string>('');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const submittingRef = React.useRef(false);
 
   useEffect(() => {
-    if (defaultPayoutAddress) {
-      setDestinationAddress(defaultPayoutAddress);
-    }
-  }, [defaultPayoutAddress]);
+    setAmount('');
+    setNotes('');
+    setError(null);
+    submittingRef.current = false;
+    setDestinationAddress(defaultPayoutAddress || '');
+  }, [isOpen, defaultPayoutAddress]);
 
   useEffect(() => {
     if (defaultPayoutMethod) {
@@ -53,6 +56,7 @@ export const WithdrawModal: React.FC<WithdrawModalProps> = ({
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (submittingRef.current || loading) return;
     setError(null);
 
     if (isFrozen) {
@@ -76,6 +80,7 @@ export const WithdrawModal: React.FC<WithdrawModalProps> = ({
       return;
     }
 
+    submittingRef.current = true;
     setLoading(true);
     try {
       const res = await submitWalletWithdrawal({
@@ -91,6 +96,7 @@ export const WithdrawModal: React.FC<WithdrawModalProps> = ({
     } catch (err: any) {
       setError(err?.message || (typeof err === 'string' ? err : 'Failed to submit withdrawal request.'));
     } finally {
+      submittingRef.current = false;
       setLoading(false);
     }
   };

@@ -1,41 +1,272 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { X, Wallet, CheckCircle2, ArrowRight } from 'lucide-react';
+import { X, Wallet, CheckCircle2, ArrowRight, AlertCircle, Lock, ShieldCheck } from 'lucide-react';
+import { useAuth } from '../../hooks/useAuth';
+import {
+  fetchWithdrawalOverview,
+  requestWithdrawalQuote,
+  confirmWithdrawalRequest,
+} from '../../services/withdraw';
+import { fetchWalletOverview } from '../../services/wallet';
+import type { WithdrawalOverviewResponse, WithdrawalQuoteData } from '../../types/withdraw';
+import {
+  IdentityRequestTracker,
+  createIdentityScoped,
+  readIdentityScoped,
+} from '../../utils/userStateGuard';
 
 interface QuickWithdrawModalProps {
-  availableAmount: string;
   onClose: () => void;
-  onSuccess: (amount: string) => void;
+  onSuccess: (message: string) => void;
+}
+
+interface QuickWithdrawAuthoritativeState {
+  overview: WithdrawalOverviewResponse | null;
+  isFrozen: boolean;
+  frozenUsd: string;
 }
 
 export const QuickWithdrawModal: React.FC<QuickWithdrawModalProps> = ({
-  availableAmount,
   onClose,
   onSuccess,
 }) => {
   const navigate = useNavigate();
-  const [amount, setAmount] = useState('250.00');
-  const [method, setMethod] = useState<'usdt' | 'irt'>('usdt');
-  const [walletAddress, setWalletAddress] = useState('TQn9Y2khEsLJW1ChVWFMSMeSTow5KaxnSE');
-  const [isSubmitting, setIsSubmitting] = useState(false);
-  const [submitted, setSubmitted] = useState(false);
+  const { user, status } = useAuth();
+  const currentUserId = status === 'authenticated' ? user?.discordId ?? null : null;
 
-  const handlePreset = (pct: number) => {
-    const raw = 1250 * pct;
-    setAmount(raw.toFixed(2));
+  const trackerRef = useRef(new IdentityRequestTracker());
+  const singleFlightRef = useRef(false);
+
+  const [scopedState, setScopedState] = useState(() =>
+    createIdentityScoped<QuickWithdrawAuthoritativeState | null>(null, null)
+  );
+  const [loadingOverview, setLoadingOverview] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
+
+  const [method, setMethod] = useState<'USDT_BEP20' | 'IRT_BANK'>('USDT_BEP20');
+  const [amount, setAmount] = useState('');
+  const [destinationAddress, setDestinationAddress] = useState('');
+  const [accountHolder, setAccountHolder] = useState('');
+
+  const [quote, setQuote] = useState<WithdrawalQuoteData | null>(null);
+  const [isSubmitting, setIsSubmitting] = useState(false);
+  const [submitError, setSubmitError] = useState<string | null>(null);
+  const [confirmedRef, setConfirmedRef] = useState<string | null>(null);
+  const [confirmedUsd, setConfirmedUsd] = useState<string | null>(null);
+
+  const authState = readIdentityScoped(scopedState, currentUserId, null);
+  const availableCents = authState?.overview?.wallet?.availableCents ?? 0;
+  const availableUsd = authState?.overview?.wallet?.availableUsd ?? '0.00';
+  const isFrozen = Boolean(authState?.isFrozen);
+  const frozenUsd = authState?.frozenUsd ?? '0.00';
+
+  // Reset form & load authoritative data per authenticated user
+  useEffect(() => {
+    trackerRef.current.setActiveUser(currentUserId);
+    singleFlightRef.current = false;
+    setAmount('');
+    setDestinationAddress('');
+    setAccountHolder('');
+    setQuote(null);
+    setSubmitError(null);
+    setConfirmedRef(null);
+    setConfirmedUsd(null);
+
+    if (!currentUserId) {
+      setLoadingOverview(false);
+      setLoadError('Authentication session required.');
+      return;
+    }
+
+    const req = trackerRef.current.begin('quick-withdraw-overview', currentUserId);
+    setLoadingOverview(true);
+    setLoadError(null);
+
+    Promise.all([
+      fetchWithdrawalOverview({ signal: req.signal }),
+      fetchWalletOverview({ signal: req.signal }).catch(() => null),
+    ])
+      .then(([withdrawRes, walletRes]) => {
+        if (!trackerRef.current.isCurrent('quick-withdraw-overview', req.generation, req.expectedUserId)) {
+          return;
+        }
+        const pref = withdrawRes?.payoutPreference;
+        const resolvedFrozen = Boolean(walletRes?.wallet?.isFrozen);
+        const resolvedFrozenUsd = walletRes?.wallet?.frozenUsd || '0.00';
+
+        setScopedState(
+          createIdentityScoped(currentUserId, {
+            overview: withdrawRes,
+            isFrozen: resolvedFrozen,
+            frozenUsd: resolvedFrozenUsd,
+          })
+        );
+
+        // Prefill ONLY from authenticated user's real saved payout preferences
+        if (pref?.cryptoAddress && method === 'USDT_BEP20') {
+          setDestinationAddress(pref.cryptoAddress);
+        } else if (pref?.bankIban && method === 'IRT_BANK') {
+          setDestinationAddress(pref.bankIban);
+        }
+        if (pref?.bankAccountHolder) {
+          setAccountHolder(pref.bankAccountHolder);
+        }
+      })
+      .catch((err: any) => {
+        if (!trackerRef.current.isCurrent('quick-withdraw-overview', req.generation, req.expectedUserId)) {
+          return;
+        }
+        setLoadError(err?.message || 'Unable to load authoritative withdrawal eligibility.');
+      })
+      .finally(() => {
+        if (trackerRef.current.isCurrent('quick-withdraw-overview', req.generation, req.expectedUserId)) {
+          setLoadingOverview(false);
+        }
+      });
+
+    return () => {
+      trackerRef.current.invalidateAll();
+    };
+  }, [currentUserId]);
+
+  const handleMethodSwitch = (nextMethod: 'USDT_BEP20' | 'IRT_BANK') => {
+    setMethod(nextMethod);
+    setQuote(null);
+    setSubmitError(null);
+    const pref = authState?.overview?.payoutPreference;
+    if (nextMethod === 'USDT_BEP20') {
+      setDestinationAddress(pref?.cryptoAddress || '');
+    } else {
+      setDestinationAddress(pref?.bankIban || '');
+      setAccountHolder(pref?.bankAccountHolder || '');
+    }
   };
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handlePreset = (pct: number) => {
+    if (availableCents <= 0) {
+      setAmount('0.00');
+      return;
+    }
+    const presetCents = Math.floor(availableCents * pct);
+    setAmount((presetCents / 100).toFixed(2));
+    setSubmitError(null);
+    setQuote(null);
+  };
+
+  const handleRequestQuote = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (singleFlightRef.current || isSubmitting || !currentUserId) return;
+    setSubmitError(null);
+
+    if (isFrozen) {
+      setSubmitError(`Your wallet balance is currently frozen ($${frozenUsd}). Withdrawals are blocked.`);
+      return;
+    }
+
+    const parsed = parseFloat(amount);
+    if (!Number.isFinite(parsed) || parsed <= 0) {
+      setSubmitError('Please enter a valid positive USD withdrawal amount.');
+      return;
+    }
+
+    const requestedUsdCents = Math.round(parsed * 100);
+    if (requestedUsdCents < 100) {
+      setSubmitError('Minimum withdrawal amount is $1.00 USD.');
+      return;
+    }
+    if (requestedUsdCents > availableCents) {
+      setSubmitError(`Requested amount ($${(requestedUsdCents / 100).toFixed(2)}) exceeds available balance ($${availableUsd}).`);
+      return;
+    }
+
+    const trimmedDest = destinationAddress.trim();
+    if (!trimmedDest) {
+      setSubmitError(
+        method === 'USDT_BEP20'
+          ? 'Please enter your BEP-20 (0x...) wallet address.'
+          : 'Please enter your Iranian IBAN (IR...) or 16-digit bank card.'
+      );
+      return;
+    }
+
+    if (method === 'USDT_BEP20' && !/^0x[0-9a-fA-F]{40}$/.test(trimmedDest)) {
+      setSubmitError('Invalid BEP-20 address format. Expected 0x followed by 40 hex characters.');
+      return;
+    }
+
+    if (method === 'IRT_BANK') {
+      const cleanIrt = trimmedDest.replace(/[\s-]/g, '').toUpperCase();
+      if (!/^IR\d{24}$/.test(cleanIrt) && !/^\d{16}$/.test(cleanIrt)) {
+        setSubmitError('Invalid IRT destination. Enter an IR24-digit IBAN (IR...) or 16-digit card number.');
+        return;
+      }
+    }
+
+    singleFlightRef.current = true;
     setIsSubmitting(true);
-    setTimeout(() => {
+    const req = trackerRef.current.begin('quick-withdraw-quote', currentUserId);
+    try {
+      const res = await requestWithdrawalQuote({
+        payoutMethod: method,
+        requestedUsdCents,
+        destinationAddress: trimmedDest,
+        destinationAccountHolder: method === 'IRT_BANK' ? accountHolder.trim() || undefined : undefined,
+      });
+      if (!trackerRef.current.isCurrent('quick-withdraw-quote', req.generation, req.expectedUserId)) {
+        return;
+      }
+      if (res && res.success && res.quote) {
+        setQuote(res.quote);
+      } else {
+        setSubmitError(res?.error || 'Failed to obtain authoritative withdrawal quote.');
+      }
+    } catch (err: any) {
+      if (!trackerRef.current.isCurrent('quick-withdraw-quote', req.generation, req.expectedUserId)) {
+        return;
+      }
+      setSubmitError(err?.message || 'Failed to generate withdrawal quote.');
+    } finally {
+      singleFlightRef.current = false;
       setIsSubmitting(false);
-      setSubmitted(true);
-      setTimeout(() => {
-        onSuccess(amount);
-        onClose();
-      }, 1500);
-    }, 800);
+    }
+  };
+
+  const handleConfirmWithdrawal = async () => {
+    if (singleFlightRef.current || isSubmitting || !quote || !currentUserId) return;
+    setSubmitError(null);
+
+    if (quote.quoteExpiresAt && new Date(quote.quoteExpiresAt).getTime() <= Date.now()) {
+      setQuote(null);
+      setSubmitError('This withdrawal quote has expired. Please request a fresh quote.');
+      return;
+    }
+
+    singleFlightRef.current = true;
+    setIsSubmitting(true);
+    const req = trackerRef.current.begin('quick-withdraw-confirm', currentUserId);
+    try {
+      const res = await confirmWithdrawalRequest(quote.id);
+      if (!trackerRef.current.isCurrent('quick-withdraw-confirm', req.generation, req.expectedUserId)) {
+        return;
+      }
+      if (res && res.success && res.request) {
+        const ref = res.request.withdrawalRef;
+        const reqUsd = res.request.requestedUsd;
+        setConfirmedRef(ref);
+        setConfirmedUsd(reqUsd);
+        onSuccess(`Withdrawal #${ref} ($${reqUsd} USD) confirmed and queued for settlement.`);
+      } else {
+        setSubmitError('Withdrawal confirmation rejected by server.');
+      }
+    } catch (err: any) {
+      if (!trackerRef.current.isCurrent('quick-withdraw-confirm', req.generation, req.expectedUserId)) {
+        return;
+      }
+      setSubmitError(err?.message || 'Withdrawal confirmation failed.');
+    } finally {
+      singleFlightRef.current = false;
+      setIsSubmitting(false);
+    }
   };
 
   return (
@@ -64,9 +295,9 @@ export const QuickWithdrawModal: React.FC<QuickWithdrawModalProps> = ({
       <div
         style={{
           position: 'relative',
-          width: '480px',
+          width: '490px',
           maxWidth: '100%',
-          background: 'linear-gradient(135deg, rgba(20, 21, 27, 0.75) 0%, rgba(30, 20, 45, 0.7) 100%)',
+          background: 'linear-gradient(135deg, rgba(20, 21, 27, 0.85) 0%, rgba(30, 20, 45, 0.8) 100%)',
           backdropFilter: 'blur(24px)',
           WebkitBackdropFilter: 'blur(24px)',
           border: '1px solid rgba(255, 255, 255, 0.12)',
@@ -74,7 +305,6 @@ export const QuickWithdrawModal: React.FC<QuickWithdrawModalProps> = ({
           boxShadow: '0 24px 60px rgba(0, 0, 0, 0.8), 0 0 35px rgba(68, 14, 98, 0.35)',
           overflow: 'hidden',
           zIndex: 2001,
-          animation: 'modalZoomIn 0.2s cubic-bezier(0.16, 1, 0.3, 1)',
         }}
       >
         {/* Header */}
@@ -98,6 +328,7 @@ export const QuickWithdrawModal: React.FC<QuickWithdrawModalProps> = ({
           <button
             type="button"
             onClick={onClose}
+            aria-label="Close modal"
             style={{
               background: 'none',
               border: 'none',
@@ -110,18 +341,218 @@ export const QuickWithdrawModal: React.FC<QuickWithdrawModalProps> = ({
           </button>
         </div>
 
-        {submitted ? (
-          <div style={{ padding: '3rem 1.5rem', textAlign: 'center' }}>
+        {loadingOverview ? (
+          <div style={{ padding: '2.5rem 1.5rem', textAlign: 'center', color: '#A1A1AA', fontSize: '0.88rem' }}>
+            Verifying authoritative wallet balance and payout eligibility...
+          </div>
+        ) : loadError ? (
+          <div style={{ padding: '1.75rem 1.5rem', display: 'flex', flexDirection: 'column', gap: '1rem' }}>
+            <div
+              style={{
+                padding: '0.85rem 1rem',
+                borderRadius: '10px',
+                backgroundColor: 'rgba(239, 68, 68, 0.14)',
+                border: '1px solid rgba(239, 68, 68, 0.4)',
+                color: '#FCA5A5',
+                fontSize: '0.84rem',
+                display: 'flex',
+                alignItems: 'center',
+                gap: '0.5rem',
+              }}
+            >
+              <AlertCircle size={16} />
+              <span>{loadError}</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                onClose();
+                navigate('/withdraw');
+              }}
+              style={{
+                padding: '0.65rem 1rem',
+                borderRadius: '8px',
+                backgroundColor: '#D6A600',
+                color: '#0B0C10',
+                border: 'none',
+                fontSize: '0.85rem',
+                fontWeight: 800,
+                cursor: 'pointer',
+              }}
+            >
+              Open Full Withdrawal Portal
+            </button>
+          </div>
+        ) : confirmedRef ? (
+          <div style={{ padding: '2.5rem 1.5rem', textAlign: 'center' }}>
             <CheckCircle2 size={48} color="#36C98F" style={{ margin: '0 auto 1rem' }} />
             <h4 style={{ margin: '0 0 0.5rem 0', fontSize: '1.2rem', color: '#F4F4F5', fontWeight: 800 }}>
-              Withdrawal Reserved
+              Withdrawal Confirmed (#{confirmedRef})
             </h4>
-            <p style={{ margin: 0, fontSize: '0.85rem', color: '#A1A1AA' }}>
-              ${amount} USD has been reserved and queued for settlement.
+            <p style={{ margin: '0 0 1.5rem 0', fontSize: '0.85rem', color: '#A1A1AA' }}>
+              ${confirmedUsd} USD has been reserved from your available balance and queued for settlement.
             </p>
+            <button
+              type="button"
+              onClick={onClose}
+              style={{
+                padding: '0.6rem 1.4rem',
+                borderRadius: '8px',
+                backgroundColor: '#D6A600',
+                color: '#0B0C10',
+                border: 'none',
+                fontSize: '0.85rem',
+                fontWeight: 800,
+                cursor: 'pointer',
+              }}
+            >
+              Done
+            </button>
+          </div>
+        ) : quote ? (
+          <div style={{ padding: '1.5rem', display: 'flex', flexDirection: 'column', gap: '1rem' }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', color: '#36C98F', fontSize: '0.85rem', fontWeight: 700 }}>
+              <ShieldCheck size={16} />
+              <span>Authoritative Quote Ready ({quote.withdrawalRef})</span>
+            </div>
+
+            {submitError && (
+              <div
+                role="alert"
+                style={{
+                  padding: '0.75rem 1rem',
+                  borderRadius: '8px',
+                  backgroundColor: 'rgba(239, 68, 68, 0.14)',
+                  border: '1px solid rgba(239, 68, 68, 0.4)',
+                  color: '#FCA5A5',
+                  fontSize: '0.82rem',
+                }}
+              >
+                {submitError}
+              </div>
+            )}
+
+            <div
+              style={{
+                padding: '1rem',
+                borderRadius: '10px',
+                backgroundColor: 'rgba(255, 255, 255, 0.04)',
+                border: '1px solid rgba(255, 255, 255, 0.1)',
+                display: 'flex',
+                flexDirection: 'column',
+                gap: '0.5rem',
+                fontSize: '0.84rem',
+              }}
+            >
+              <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                <span style={{ color: '#A1A1AA' }}>Requested Amount:</span>
+                <strong style={{ color: '#F4F4F5' }}>${quote.requestedUsd} USD</strong>
+              </div>
+              <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                <span style={{ color: '#A1A1AA' }}>Platform Fee:</span>
+                <strong style={{ color: '#F5B942' }}>-${quote.fixedFeeUsd} USD</strong>
+              </div>
+              <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                <span style={{ color: '#A1A1AA' }}>Net Payout:</span>
+                <strong style={{ color: '#36C98F' }}>
+                  {quote.quotedNetPayoutAmount} {quote.quotedCurrency}
+                </strong>
+              </div>
+              <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                <span style={{ color: '#A1A1AA' }}>Destination:</span>
+                <span style={{ color: '#F4F4F5', fontFamily: 'monospace', fontSize: '0.78rem' }}>
+                  {quote.destinationAddress}
+                </span>
+              </div>
+              {quote.quoteExpiresAt && (
+                <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                  <span style={{ color: '#A1A1AA' }}>Quote Valid Until:</span>
+                  <span style={{ color: '#A1A1AA', fontSize: '0.78rem' }}>
+                    {new Date(quote.quoteExpiresAt).toLocaleTimeString()}
+                  </span>
+                </div>
+              )}
+            </div>
+
+            <div style={{ display: 'flex', gap: '0.75rem' }}>
+              <button
+                type="button"
+                disabled={isSubmitting}
+                onClick={() => {
+                  setQuote(null);
+                  setSubmitError(null);
+                }}
+                style={{
+                  padding: '0.65rem 1rem',
+                  borderRadius: '8px',
+                  backgroundColor: 'rgba(255, 255, 255, 0.04)',
+                  color: '#A1A1AA',
+                  border: '1px solid rgba(255, 255, 255, 0.1)',
+                  fontSize: '0.82rem',
+                  fontWeight: 700,
+                  cursor: isSubmitting ? 'not-allowed' : 'pointer',
+                }}
+              >
+                Edit Details
+              </button>
+              <button
+                type="button"
+                disabled={isSubmitting}
+                onClick={handleConfirmWithdrawal}
+                style={{
+                  flex: 1,
+                  padding: '0.65rem 1.25rem',
+                  borderRadius: '8px',
+                  backgroundColor: '#36C98F',
+                  color: '#0B0C10',
+                  border: 'none',
+                  fontSize: '0.88rem',
+                  fontWeight: 800,
+                  cursor: isSubmitting ? 'not-allowed' : 'pointer',
+                }}
+              >
+                {isSubmitting ? 'Confirming...' : 'Confirm Withdrawal'}
+              </button>
+            </div>
           </div>
         ) : (
-          <form onSubmit={handleSubmit} style={{ padding: '1.5rem', display: 'flex', flexDirection: 'column', gap: '1.15rem' }}>
+          <form onSubmit={handleRequestQuote} style={{ padding: '1.5rem', display: 'flex', flexDirection: 'column', gap: '1.05rem' }}>
+            {isFrozen && (
+              <div
+                role="alert"
+                style={{
+                  padding: '0.75rem 1rem',
+                  borderRadius: '8px',
+                  backgroundColor: 'rgba(245, 158, 11, 0.14)',
+                  border: '1px solid rgba(245, 158, 11, 0.4)',
+                  color: '#FCD34D',
+                  fontSize: '0.82rem',
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: '0.5rem',
+                }}
+              >
+                <Lock size={15} />
+                <span>Wallet frozen (${frozenUsd} USD). Withdrawals are disabled.</span>
+              </div>
+            )}
+
+            {submitError && (
+              <div
+                role="alert"
+                style={{
+                  padding: '0.75rem 1rem',
+                  borderRadius: '8px',
+                  backgroundColor: 'rgba(239, 68, 68, 0.14)',
+                  border: '1px solid rgba(239, 68, 68, 0.4)',
+                  color: '#FCA5A5',
+                  fontSize: '0.82rem',
+                }}
+              >
+                {submitError}
+              </div>
+            )}
+
             {/* Available Balance Box */}
             <div
               style={{
@@ -135,8 +566,8 @@ export const QuickWithdrawModal: React.FC<QuickWithdrawModalProps> = ({
               }}
             >
               <span style={{ fontSize: '0.82rem', color: '#A1A1AA' }}>Available to Withdraw:</span>
-              <span style={{ fontSize: '1.15rem', fontWeight: 900, color: '#D6A600' }}>
-                {availableAmount}
+              <span style={{ fontSize: '1.15rem', fontWeight: 900, color: '#D6A600' }} data-testid="quick-withdraw-available">
+                ${availableUsd} USD
               </span>
             </div>
 
@@ -148,42 +579,40 @@ export const QuickWithdrawModal: React.FC<QuickWithdrawModalProps> = ({
               <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0.5rem' }}>
                 <button
                   type="button"
-                  onClick={() => setMethod('usdt')}
+                  onClick={() => handleMethodSwitch('USDT_BEP20')}
                   style={{
                     padding: '0.6rem',
                     borderRadius: '8px',
-                    backgroundColor: method === 'usdt' ? 'rgba(214, 166, 0, 0.16)' : 'rgba(255, 255, 255, 0.03)',
-                    border: `1.5px solid ${method === 'usdt' ? '#D6A600' : 'rgba(255, 255, 255, 0.08)'}`,
-                    color: method === 'usdt' ? '#D6A600' : '#A1A1AA',
+                    backgroundColor: method === 'USDT_BEP20' ? 'rgba(214, 166, 0, 0.16)' : 'rgba(255, 255, 255, 0.03)',
+                    border: `1.5px solid ${method === 'USDT_BEP20' ? '#D6A600' : 'rgba(255, 255, 255, 0.08)'}`,
+                    color: method === 'USDT_BEP20' ? '#D6A600' : '#A1A1AA',
                     fontSize: '0.8rem',
                     fontWeight: 700,
                     cursor: 'pointer',
-                    transition: 'all 0.2s ease',
                   }}
                 >
-                  USDT (Tether TRC20)
+                  USDT (BEP-20)
                 </button>
                 <button
                   type="button"
-                  onClick={() => setMethod('irt')}
+                  onClick={() => handleMethodSwitch('IRT_BANK')}
                   style={{
                     padding: '0.6rem',
                     borderRadius: '8px',
-                    backgroundColor: method === 'irt' ? 'rgba(214, 166, 0, 0.16)' : 'rgba(255, 255, 255, 0.03)',
-                    border: `1.5px solid ${method === 'irt' ? '#D6A600' : 'rgba(255, 255, 255, 0.08)'}`,
-                    color: method === 'irt' ? '#D6A600' : '#A1A1AA',
+                    backgroundColor: method === 'IRT_BANK' ? 'rgba(214, 166, 0, 0.16)' : 'rgba(255, 255, 255, 0.03)',
+                    border: `1.5px solid ${method === 'IRT_BANK' ? '#D6A600' : 'rgba(255, 255, 255, 0.08)'}`,
+                    color: method === 'IRT_BANK' ? '#D6A600' : '#A1A1AA',
                     fontSize: '0.8rem',
                     fontWeight: 700,
                     cursor: 'pointer',
-                    transition: 'all 0.2s ease',
                   }}
                 >
-                  تومان شبا (Local Card)
+                  IRT Bank (Shaba/Card)
                 </button>
               </div>
             </div>
 
-            {/* Amount Input with Presets */}
+            {/* Amount Input with Authoritative Presets */}
             <div>
               <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: '6px' }}>
                 <label style={{ fontSize: '0.78rem', fontWeight: 700, color: '#A1A1AA' }}>
@@ -198,6 +627,7 @@ export const QuickWithdrawModal: React.FC<QuickWithdrawModalProps> = ({
                     <button
                       key={p.label}
                       type="button"
+                      disabled={isFrozen || availableCents <= 0}
                       onClick={() => handlePreset(p.val)}
                       style={{
                         padding: '1px 6px',
@@ -206,8 +636,7 @@ export const QuickWithdrawModal: React.FC<QuickWithdrawModalProps> = ({
                         backgroundColor: 'rgba(255, 255, 255, 0.05)',
                         border: '1px solid rgba(255, 255, 255, 0.08)',
                         color: '#A1A1AA',
-                        cursor: 'pointer',
-                        transition: 'all 0.15s ease',
+                        cursor: isFrozen || availableCents <= 0 ? 'not-allowed' : 'pointer',
                       }}
                     >
                       {p.label}
@@ -219,10 +648,14 @@ export const QuickWithdrawModal: React.FC<QuickWithdrawModalProps> = ({
               <input
                 type="number"
                 step="0.01"
-                min="10"
-                max="1250"
+                min="1"
                 value={amount}
-                onChange={(e) => setAmount(e.target.value)}
+                disabled={isFrozen || isSubmitting}
+                onChange={(e) => {
+                  setAmount(e.target.value);
+                  setSubmitError(null);
+                }}
+                placeholder="0.00"
                 style={{
                   width: '100%',
                   padding: '0.65rem 0.85rem',
@@ -241,12 +674,17 @@ export const QuickWithdrawModal: React.FC<QuickWithdrawModalProps> = ({
             {/* Destination Address */}
             <div>
               <label style={{ display: 'block', fontSize: '0.78rem', fontWeight: 700, color: '#A1A1AA', marginBottom: '6px' }}>
-                {method === 'usdt' ? 'TRC20 Wallet Address' : 'شماره شبا (IR IBAN)'}
+                {method === 'USDT_BEP20' ? 'BEP-20 Wallet Address' : 'Iranian IBAN (IR...) or 16-Digit Card'}
               </label>
               <input
                 type="text"
-                value={walletAddress}
-                onChange={(e) => setWalletAddress(e.target.value)}
+                value={destinationAddress}
+                disabled={isFrozen || isSubmitting}
+                onChange={(e) => {
+                  setDestinationAddress(e.target.value);
+                  setSubmitError(null);
+                }}
+                placeholder={method === 'USDT_BEP20' ? '0x...' : 'IR000000000000000000000000'}
                 style={{
                   width: '100%',
                   padding: '0.6rem 0.85rem',
@@ -262,8 +700,34 @@ export const QuickWithdrawModal: React.FC<QuickWithdrawModalProps> = ({
               />
             </div>
 
+            {method === 'IRT_BANK' && (
+              <div>
+                <label style={{ display: 'block', fontSize: '0.78rem', fontWeight: 700, color: '#A1A1AA', marginBottom: '6px' }}>
+                  Bank Account Holder Name (Optional)
+                </label>
+                <input
+                  type="text"
+                  value={accountHolder}
+                  disabled={isFrozen || isSubmitting}
+                  onChange={(e) => setAccountHolder(e.target.value)}
+                  placeholder="Account holder full name"
+                  style={{
+                    width: '100%',
+                    padding: '0.6rem 0.85rem',
+                    backgroundColor: 'rgba(255, 255, 255, 0.04)',
+                    border: '1px solid rgba(255, 255, 255, 0.12)',
+                    borderRadius: '8px',
+                    color: '#F4F4F5',
+                    fontSize: '0.82rem',
+                    outline: 'none',
+                    boxSizing: 'border-box',
+                  }}
+                />
+              </div>
+            )}
+
             {/* Action buttons */}
-            <div style={{ display: 'flex', gap: '0.75rem', marginTop: '0.5rem' }}>
+            <div style={{ display: 'flex', gap: '0.75rem', marginTop: '0.25rem' }}>
               <button
                 type="button"
                 onClick={() => {
@@ -282,7 +746,6 @@ export const QuickWithdrawModal: React.FC<QuickWithdrawModalProps> = ({
                   display: 'flex',
                   alignItems: 'center',
                   gap: '4px',
-                  transition: 'all 0.2s ease',
                 }}
               >
                 <span>Advanced View</span>
@@ -291,20 +754,20 @@ export const QuickWithdrawModal: React.FC<QuickWithdrawModalProps> = ({
 
               <button
                 type="submit"
-                disabled={isSubmitting}
+                disabled={isSubmitting || isFrozen}
                 style={{
                   flex: 1,
                   padding: '0.65rem 1.25rem',
                   borderRadius: '8px',
-                  backgroundColor: '#D6A600',
-                  color: '#0B0C10',
+                  backgroundColor: isFrozen ? 'rgba(255, 255, 255, 0.08)' : '#D6A600',
+                  color: isFrozen ? '#71717A' : '#0B0C10',
                   border: 'none',
-                  fontSize: '0.85rem',
+                  fontSize: '0.86rem',
                   fontWeight: 800,
-                  cursor: 'pointer',
+                  cursor: isSubmitting || isFrozen ? 'not-allowed' : 'pointer',
                 }}
               >
-                {isSubmitting ? 'Reserving...' : `Confirm Withdraw $${amount}`}
+                {isSubmitting ? 'Requesting Quote...' : 'Get Official Quote'}
               </button>
             </div>
           </form>

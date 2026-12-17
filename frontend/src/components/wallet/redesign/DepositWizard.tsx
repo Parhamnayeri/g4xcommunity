@@ -16,52 +16,96 @@ import { DepositSuccessView, ActiveNowPaymentsInvoice } from './DepositSuccessVi
 interface DepositWizardProps {
   bankDetails: OfficialBankDetailsData;
   ratesAndPolicies: RatesAndPoliciesData;
+  userId?: string | null;
   onDepositSuccess: () => void;
 }
+
+const createInitialCardFormData = (): CardToCardFormData => ({
+  amountUsd: '50',
+  senderCardLast4: '',
+  evidenceRef: '',
+  paymentDate: new Date().toISOString().split('T')[0],
+  adminNotes: '',
+  receiptFileKey: null,
+  receiptFileName: null,
+  receiptPreview: null,
+  quote: null,
+});
+
+const createInitialCryptoFormData = (): CryptoFormData => ({
+  payCurrency: 'USDTTRC20',
+  amountUsd: '50',
+});
 
 export const DepositWizard: React.FC<DepositWizardProps> = ({
   bankDetails,
   ratesAndPolicies,
+  userId = null,
   onDepositSuccess,
 }) => {
   // Stepper state: 1 = Payment Method, 2 = Details, 3 = Confirm, 4 = Success
   const [currentStep, setCurrentStep] = useState<1 | 2 | 3 | 4>(1);
   const [selectedMethod, setSelectedMethod] = useState<PaymentMethodId | null>('card_to_card');
 
-  // Form states (preserved when navigating back and forth)
-  const [cardFormData, setCardFormData] = useState<CardToCardFormData>({
-    amountUsd: '50',
-    senderCardLast4: '',
-    evidenceRef: '',
-    paymentDate: new Date().toISOString().split('T')[0],
-    adminNotes: '',
-    receiptFileKey: null,
-    receiptFileName: null,
-    receiptPreview: null,
-    quote: null,
-  });
-
-  const [cryptoFormData, setCryptoFormData] = useState<CryptoFormData>({
-    payCurrency: 'USDTTRC20',
-    amountUsd: '50',
-  });
+  const [cardFormData, setCardFormData] = useState<CardToCardFormData>(createInitialCardFormData);
+  const [cryptoFormData, setCryptoFormData] = useState<CryptoFormData>(createInitialCryptoFormData);
 
   // Submission & NOWPayments invoice state
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
-  const [lastRefId, setLastRefId] = useState<string>('DEP-802');
+  const [lastRefId, setLastRefId] = useState<string>('');
   const [activeCryptoInvoice, setActiveCryptoInvoice] = useState<ActiveNowPaymentsInvoice | null>(null);
   const [cancellingInvoice, setCancellingInvoice] = useState(false);
   const [cancelError, setCancelError] = useState<string | null>(null);
+  const singleFlightRef = React.useRef(false);
+
+  // Reset all pending wizard form/quote/invoice state on account switch or logout
+  React.useEffect(() => {
+    singleFlightRef.current = false;
+    setCurrentStep(1);
+    setSelectedMethod('card_to_card');
+    setCardFormData(createInitialCardFormData());
+    setCryptoFormData(createInitialCryptoFormData());
+    setIsSubmitting(false);
+    setSubmitError(null);
+    setLastRefId('');
+    setActiveCryptoInvoice(null);
+    setCancellingInvoice(false);
+    setCancelError(null);
+  }, [userId]);
 
   // Handle final submission in Step 3
   const handleConfirmSubmit = async () => {
-    setIsSubmitting(true);
+    if (singleFlightRef.current || isSubmitting) return;
     setSubmitError(null);
     setCancelError(null);
 
+    if (selectedMethod === 'card_to_card') {
+      if (!bankDetails?.isConfigured || !bankDetails?.cardNumber) {
+        setSubmitError('Official destination bank card is not configured. Submission blocked.');
+        return;
+      }
+      const quote = cardFormData.quote;
+      if (!quote || !quote.quoteHash || !quote.adminUsdIrtRate || !quote.totalIrtAmount) {
+        setSubmitError('An authoritative IRT quote is required. Return to Step 2 and refresh quote.');
+        return;
+      }
+      if (!quote.quoteExpiresAt || new Date(quote.quoteExpiresAt).getTime() <= Date.now()) {
+        setSubmitError('Your IRT quote has expired. Go back to Step 2 to generate a fresh quote.');
+        return;
+      }
+      if (!cardFormData.receiptFileKey) {
+        setSubmitError('A verified server-uploaded receipt is required.');
+        return;
+      }
+    }
+
+    singleFlightRef.current = true;
+    setIsSubmitting(true);
+
     try {
       if (selectedMethod === 'card_to_card') {
+        const quote = cardFormData.quote!;
         const targetCents = Math.round(parseFloat(cardFormData.amountUsd) * 100);
         const payload = {
           targetUsdCents: targetCents,
@@ -71,22 +115,26 @@ export const DepositWizard: React.FC<DepositWizardProps> = ({
           receiptFileKey: cardFormData.receiptFileKey || undefined,
           paymentDate: cardFormData.paymentDate,
           adminNotes: cardFormData.adminNotes,
-          expectedExchangeRate: cardFormData.quote?.adminUsdIrtRate || 112000,
-          expectedTotalIrt: cardFormData.quote?.totalIrtAmount,
-          quoteExpiresAt: cardFormData.quote?.quoteExpiresAt,
-          quoteHash: cardFormData.quote?.quoteHash,
+          expectedExchangeRate: quote.adminUsdIrtRate,
+          expectedTotalIrt: quote.totalIrtAmount,
+          quoteExpiresAt: quote.quoteExpiresAt,
+          quoteHash: quote.quoteHash,
         };
 
         const res = await submitIrtDepositRequest(payload);
         setActiveCryptoInvoice(null);
-        if (res && res.success) {
-          setLastRefId(res.fundingRequest?.fundingRef || `DEP-${Date.now().toString().slice(-4)}`);
+        if (res && res.success && res.fundingRequest?.fundingRef) {
+          setLastRefId(res.fundingRequest.fundingRef);
           setCurrentStep(4);
           onDepositSuccess();
         } else {
           setSubmitError(res?.message || res?.error || 'Failed to submit Card to Card deposit request.');
         }
       } else if (selectedMethod === 'crypto') {
+        if (!ratesAndPolicies?.cryptoLiveCollectionEnabled) {
+          setSubmitError('NOWPayments live crypto deposits are currently disabled.');
+          return;
+        }
         const parsedAmount = parseFloat(cryptoFormData.amountUsd);
         const res = await createWalletCryptoDepositIntent(parsedAmount, cryptoFormData.payCurrency);
         const invoiceUrl = res.invoiceUrl || res.deposit?.invoiceUrl;
@@ -106,15 +154,17 @@ export const DepositWizard: React.FC<DepositWizardProps> = ({
           setSubmitError(res.message || res.error || 'Failed to generate NOWPayments crypto invoice.');
         }
       }
-    } catch (err: any) {
-      setSubmitError(err?.message || 'Error communicating with financial settlement service.');
+    } catch (err: unknown) {
+      setSubmitError(err instanceof Error ? err.message : 'Error communicating with financial settlement service.');
     } finally {
+      singleFlightRef.current = false;
       setIsSubmitting(false);
     }
   };
 
   const handleCancelCryptoInvoice = async () => {
-    if (!activeCryptoInvoice) return;
+    if (!activeCryptoInvoice || singleFlightRef.current) return;
+    singleFlightRef.current = true;
     setCancellingInvoice(true);
     setCancelError(null);
     try {
@@ -122,9 +172,10 @@ export const DepositWizard: React.FC<DepositWizardProps> = ({
       setActiveCryptoInvoice(null);
       setCurrentStep(1);
       onDepositSuccess();
-    } catch (err: any) {
-      setCancelError(err?.message || 'Failed to cancel NOWPayments invoice.');
+    } catch (err: unknown) {
+      setCancelError(err instanceof Error ? err.message : 'Failed to cancel NOWPayments invoice.');
     } finally {
+      singleFlightRef.current = false;
       setCancellingInvoice(false);
     }
   };
@@ -133,12 +184,14 @@ export const DepositWizard: React.FC<DepositWizardProps> = ({
     setCurrentStep(1);
     setSubmitError(null);
     setCancelError(null);
+    setLastRefId('');
     setActiveCryptoInvoice(null);
     setCardFormData((prev) => ({
       ...prev,
       evidenceRef: '',
       receiptFileKey: null,
       receiptPreview: null,
+      receiptFileName: null,
     }));
   };
 

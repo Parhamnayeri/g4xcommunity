@@ -97,8 +97,8 @@ export const NotificationPanel: React.FC<NotificationPanelProps> = ({
       {/* Notifications List */}
       <div style={{ maxHeight: '340px', overflowY: 'auto' }}>
         {safeNotifications.length === 0 ? (
-          <div style={{ padding: '2rem 1rem', textAlign: 'center', color: '#71717A', fontSize: '0.85rem' }}>
-            No notifications yet
+          <div style={{ padding: '1.75rem 1rem', textAlign: 'center', color: '#71717A', fontSize: '0.82rem', lineHeight: 1.5 }}>
+            No notifications — live portal alerts are unavailable here yet. Use Exchange or Orders pages for status updates.
           </div>
         ) : (
           safeNotifications.map((item) => {

@@ -213,9 +213,9 @@ export interface ActiveOrder {
   id: number;
   orderRef: string;
   game: string;
-  gameSlug: 'wow' | 'diablo4' | 'poe2' | 'tarkov';
+  gameSlug: string;
   serviceTitle: string;
-  status: 'In Progress' | 'Assigned' | 'Pending Review' | 'Completed';
+  status: string;
   statusColor: string;
   remainingTime: string;
   earnings: string;
@@ -225,7 +225,7 @@ export interface ActiveOrder {
   discordUrl: string;
   customerName: string;
   notes: string;
-  progressPercentage: number;
+  progressPercentage: number | null;
   createdAt: string;
 }
 

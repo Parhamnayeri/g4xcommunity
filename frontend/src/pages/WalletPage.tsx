@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { Link } from 'react-router-dom';
 import { useAuth } from '../hooks/useAuth';
 import { LoadingState } from '../components/ui/LoadingState';
@@ -7,7 +7,12 @@ import { Card } from '../components/ui/Card';
 import { WalletOverviewResponse } from '../types/wallet';
 import { fetchWalletOverview } from '../services/wallet';
 import { WithdrawModal } from '../components/wallet/WithdrawModal';
-import { WithdrawalHistoryTable } from '../components/withdraw/WithdrawalHistoryTable';
+import {
+  IdentityRequestTracker,
+  createIdentityScoped,
+  readIdentityScoped,
+  IdentityScopedValue,
+} from '../utils/userStateGuard';
 
 // Redesigned Fintech Components (Card to Card & NOWPayments)
 import { WalletHeaderBanner } from '../components/wallet/redesign/WalletHeaderBanner';
@@ -20,48 +25,102 @@ export const WALLET_ROLES = ['advertiser', 'exchanger', 'booster', 'pilot', 'sta
 
 export const WalletPage: React.FC = () => {
   const { user, status, hasRole, loginUrl } = useAuth();
+  const currentUserId = status === 'authenticated' ? user?.discordId ?? null : null;
 
-  const [data, setData] = useState<WalletOverviewResponse | null>(null);
+  const trackerRef = useRef<IdentityRequestTracker>(new IdentityRequestTracker());
+  if (trackerRef.current.getActiveUser() !== currentUserId) {
+    trackerRef.current.setActiveUser(currentUserId);
+  }
+
+  const [scopedOverview, setScopedOverview] = useState<IdentityScopedValue<WalletOverviewResponse | null>>(() =>
+    createIdentityScoped(null, null)
+  );
   const [loading, setLoading] = useState<boolean>(true);
   const [error, setError] = useState<string | null>(null);
   const [refreshTrigger, setRefreshTrigger] = useState<number>(0);
   const [notification, setNotification] = useState<{ message: string; type: 'success' | 'info' } | null>(null);
   const [showWithdrawModal, setShowWithdrawModal] = useState(false);
+  const notifyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  const loadOverview = useCallback(async (isSilent = false) => {
-    if (!isSilent) setLoading(true);
-    setError(null);
-
-    try {
-      const res = await fetchWalletOverview();
-      if (res && res.success) {
-        setData(res);
-      } else {
-        setError(res?.error || 'Failed to retrieve authoritative wallet overview.');
-      }
-    } catch (err: any) {
-      if (err?.status === 401) {
-        window.location.href = loginUrl;
-        return;
-      }
-      setError(err?.message || 'Unable to connect to financial wallet services.');
-    } finally {
-      setLoading(false);
-    }
-  }, [loginUrl]);
+  // Synchronous pre-effect identity isolation
+  const data = readIdentityScoped(scopedOverview, currentUserId, null);
 
   useEffect(() => {
-    if (status === 'authenticated') {
-      loadOverview();
-    } else if (status === 'unauthenticated') {
-      setData(null);
+    setShowWithdrawModal(false);
+    setNotification(null);
+    setError(null);
+    if (notifyTimerRef.current) {
+      clearTimeout(notifyTimerRef.current);
+      notifyTimerRef.current = null;
+    }
+    if (!currentUserId) {
+      setScopedOverview(createIdentityScoped(null, null));
       setLoading(false);
     }
-  }, [loadOverview, status, user]);
+  }, [currentUserId]);
+
+  const loadOverview = useCallback(
+    async (isSilent = false) => {
+      if (!currentUserId) {
+        setLoading(false);
+        return;
+      }
+      const req = trackerRef.current.begin('wallet-overview', currentUserId);
+      if (!isSilent) setLoading(true);
+      setError(null);
+
+      try {
+        const res = await fetchWalletOverview({ signal: req.signal });
+        if (!trackerRef.current.isCurrent('wallet-overview', req.generation, req.expectedUserId)) {
+          return;
+        }
+        if (res && res.success) {
+          setScopedOverview(createIdentityScoped(req.expectedUserId, res));
+        } else {
+          setScopedOverview(createIdentityScoped(req.expectedUserId, null));
+          setError(res?.error || 'Failed to retrieve authoritative wallet overview.');
+        }
+      } catch (err: unknown) {
+        if (
+          (err instanceof Error && err.name === 'AbortError') ||
+          !trackerRef.current.isCurrent('wallet-overview', req.generation, req.expectedUserId)
+        ) {
+          return;
+        }
+        const statusCode = (err as { status?: number } | null)?.status;
+        if (statusCode === 401) {
+          window.location.href = loginUrl;
+          return;
+        }
+        setScopedOverview(createIdentityScoped(req.expectedUserId, null));
+        setError(err instanceof Error ? err.message : 'Unable to connect to financial wallet services.');
+      } finally {
+        if (trackerRef.current.isCurrent('wallet-overview', req.generation, req.expectedUserId)) {
+          setLoading(false);
+        }
+      }
+    },
+    [currentUserId, loginUrl]
+  );
+
+  useEffect(() => {
+    if (status === 'authenticated' && currentUserId) {
+      void loadOverview();
+    } else if (status === 'unauthenticated') {
+      setScopedOverview(createIdentityScoped(null, null));
+      setLoading(false);
+    }
+    return () => {
+      trackerRef.current.invalidateAll();
+    };
+  }, [loadOverview, status, currentUserId]);
 
   const showNotification = (message: string, type: 'success' | 'info' = 'success') => {
     setNotification({ message, type });
-    setTimeout(() => {
+    if (notifyTimerRef.current) {
+      clearTimeout(notifyTimerRef.current);
+    }
+    notifyTimerRef.current = setTimeout(() => {
       setNotification(null);
     }, 5000);
   };
@@ -69,7 +128,7 @@ export const WalletPage: React.FC = () => {
   const handleDepositSuccess = () => {
     showNotification('Deposit request queued! It is now pending verification.');
     setRefreshTrigger((prev) => prev + 1);
-    loadOverview(true);
+    void loadOverview(true);
   };
 
   // RBAC Guard (Authoritative WALLET_ROLES check)
@@ -122,7 +181,7 @@ export const WalletPage: React.FC = () => {
       <ErrorState
         title="Wallet Services Unavailable"
         message={error || 'Unable to connect to G4X financial ledger services.'}
-        onRetry={() => loadOverview()}
+        onRetry={() => void loadOverview()}
       />
     );
   }
@@ -130,11 +189,11 @@ export const WalletPage: React.FC = () => {
   const canDeposit = data.user?.canDeposit !== false;
 
   const safeRatesAndPolicies = data.ratesAndPolicies || {
-    adminUsdIrtRate: 112000,
-    incomingIrtFeeRate: 0.015,
-    isCryptoActive: true,
-    cryptoLiveCollectionEnabled: true,
-    liveCreditsEnabled: true,
+    adminUsdIrtRate: null,
+    incomingIrtFeeRate: null,
+    isCryptoActive: false,
+    cryptoLiveCollectionEnabled: false,
+    liveCreditsEnabled: false,
     quoteTtlMinutes: 15,
   };
 
@@ -211,6 +270,7 @@ export const WalletPage: React.FC = () => {
           <WalletBalanceOverview
             wallet={data.wallet}
             breakdown={data.breakdown}
+            canDeposit={canDeposit}
             onDepositClick={() => {
               const el = document.getElementById('deposit-funds-section');
               if (el) el.scrollIntoView({ behavior: 'smooth' });
@@ -226,6 +286,7 @@ export const WalletPage: React.FC = () => {
         {/* SECTION 2: Deposit Center (or Booster Deposit Lock Notice) */}
         {canDeposit ? (
           <DepositWizard
+            userId={currentUserId}
             bankDetails={safeBankDetails}
             ratesAndPolicies={safeRatesAndPolicies}
             onDepositSuccess={handleDepositSuccess}
@@ -274,7 +335,7 @@ export const WalletPage: React.FC = () => {
                 <button
                   type="button"
                   onClick={() => setShowWithdrawModal(true)}
-                  disabled={data.wallet.isFrozen || parseFloat(data.wallet.availableUsd.replace(/[^0-9.-]/g, '')) <= 0}
+                  disabled={Boolean(data.wallet.isFrozen) || parseFloat(data.wallet.availableUsd.replace(/[^0-9.-]/g, '')) <= 0}
                   className="btn btn-primary"
                   style={{
                     backgroundColor: 'var(--accent-lime, #D6A600)',
@@ -291,13 +352,12 @@ export const WalletPage: React.FC = () => {
           </Card>
         )}
 
-        {/* SECTION 3: Transaction History */}
-        <TransactionHistorySection refreshTrigger={refreshTrigger} />
-
-        {/* Withdrawal Requests History (authoritative contract preserved) */}
-        <WithdrawalHistoryTable
-          lastUpdated={refreshTrigger}
-          onBalanceSync={() => loadOverview(true)}
+        {/* SECTION 3: Consolidated Transaction History (Deposits, Withdrawals, Ledger) */}
+        <TransactionHistorySection
+          refreshTrigger={refreshTrigger}
+          userId={currentUserId}
+          canDeposit={canDeposit}
+          onBalanceSync={() => void loadOverview(true)}
         />
 
         {/* SECTION 4: Need Help Support Banner */}
@@ -314,7 +374,7 @@ export const WalletPage: React.FC = () => {
           onSuccess={(msg) => {
             showNotification(msg, 'success');
             setRefreshTrigger((prev) => prev + 1);
-            loadOverview(true);
+            void loadOverview(true);
           }}
         />
       </div>

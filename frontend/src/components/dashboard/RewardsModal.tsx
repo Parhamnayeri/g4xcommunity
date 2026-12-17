@@ -3,45 +3,65 @@ import { X, Crown, Check } from 'lucide-react';
 
 interface RewardsModalProps {
   onClose: () => void;
+  advertiserRank?: string | null;
 }
 
-export const RewardsModal: React.FC<RewardsModalProps> = ({ onClose }) => {
+export const RewardsModal: React.FC<RewardsModalProps> = ({ onClose, advertiserRank }) => {
+  const normalizedRank = advertiserRank ? advertiserRank.toUpperCase() : null;
   const tiers = [
     {
-      name: 'Bronze Vendor',
-      threshold: '$500+ Volume',
-      payoutSpeed: 'Standard 24h',
-      commission: '15% Fee',
-      perks: ['Standard order claiming', 'Basic Discord channel sync'],
-      isCurrent: false,
+      key: 'BRONZE',
+      name: 'Bronze',
+      threshold: 'Default approved advertiser rank',
+      commission: '14.99% (1,499 bps)',
+      perks: ['Standard direct advertiser boost commission', 'Manual rank progression upon Management review'],
+      isCurrent: normalizedRank === 'BRONZE',
       color: '#A1A1AA',
     },
     {
-      name: 'Silver Specialist',
-      threshold: '$1,500+ Volume',
-      payoutSpeed: 'Priority 12h',
-      commission: '12% Fee',
-      perks: ['Early Mythic+ access', 'Priority support assistance'],
-      isCurrent: false,
+      key: 'SILVER',
+      name: 'Silver',
+      threshold: 'Management-assigned tier',
+      commission: '12.99% (1,299 bps)',
+      perks: ['Reduced direct advertiser order fee', 'Manually granted & audited by Management'],
+      isCurrent: normalizedRank === 'SILVER',
       color: '#38BDF8',
     },
     {
-      name: 'Gold Elite',
-      threshold: '$3,000+ Volume',
-      payoutSpeed: 'Express 4h',
-      commission: '8% Fee',
-      perks: ['Direct raid carry bookings', 'Reduced dispute hold', 'Exclusive gear badges'],
-      isCurrent: false,
+      key: 'GOLD',
+      name: 'Gold',
+      threshold: 'Management-assigned tier',
+      commission: '10.99% (1,099 bps)',
+      perks: ['Lower commission on direct advertiser orders', 'Manually granted & audited by Management'],
+      isCurrent: normalizedRank === 'GOLD',
       color: '#F5B942',
     },
     {
-      name: 'Diamond VIP Grandmaster',
-      threshold: '$4,500+ Volume',
-      payoutSpeed: 'Instant 1h',
-      commission: '5% VIP Fee',
-      perks: ['0% IRT withdrawal spread', 'VIP private client dispatch', 'Double-entry audit certificate'],
-      isCurrent: true,
+      key: 'DIAMOND',
+      name: 'Diamond',
+      threshold: 'Management-assigned tier',
+      commission: '8.99% (899 bps)',
+      perks: ['Preferential 8.99% direct advertiser fee', 'Standard withdrawal & quote rules still apply'],
+      isCurrent: normalizedRank === 'DIAMOND',
       color: '#D6A600',
+    },
+    {
+      key: 'FOUNDING_ADVERTISER',
+      name: 'Founding Advertiser',
+      threshold: 'Early G4X partner designation',
+      commission: '8.99% (899 bps)',
+      perks: ['Reserved for founding G4X advertisers', 'Manually assigned by Owner / Management'],
+      isCurrent: normalizedRank === 'FOUNDING_ADVERTISER',
+      color: '#C084FC',
+    },
+    {
+      key: 'OFFICIAL_PARTNERS',
+      name: 'Official Partners',
+      threshold: 'Partner-level commercial contract',
+      commission: '6.99% (699 bps)',
+      perks: ['Lowest direct advertiser order fee schedule', 'Requires formal Management/Owner approval'],
+      isCurrent: normalizedRank === 'OFFICIAL_PARTNERS',
+      color: '#36C98F',
     },
   ];
 
@@ -100,10 +120,10 @@ export const RewardsModal: React.FC<RewardsModalProps> = ({ onClose }) => {
             <Crown size={20} color="#D6A600" />
             <div>
               <h3 style={{ margin: 0, fontSize: '1.15rem', fontWeight: 900, color: '#F4F4F5' }}>
-                G4X Vendor Reward Tiers
+                G4X Commercial Advertiser Rank Schedule
               </h3>
               <p style={{ margin: 0, fontSize: '0.75rem', color: '#A1A1AA' }}>
-                Unlock lower transaction fees and instant payout dispatch
+                Manually assigned commercial commission rates for direct advertiser orders
               </p>
             </div>
           </div>

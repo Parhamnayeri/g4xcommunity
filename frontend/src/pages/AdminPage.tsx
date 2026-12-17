@@ -98,10 +98,10 @@ export const AdminPage: React.FC<{ defaultTab?: AdminTab }> = ({ defaultTab = 'o
   const [depositReviewMsg, setDepositReviewMsg] = useState<{ text: string; type: 'success' | 'error' } | null>(null);
 
   // Exchange state
-  const [trades, setTrades] = useState<AdminTradeItem[]>([]);
+  const [_trades, setTrades] = useState<AdminTradeItem[]>([]);
   const [tradesPagination, setTradesPagination] = useState({ page: 1, limit: 15, total: 0, totalPages: 0 });
-  const [offers, setOffers] = useState<AdminOfferItem[]>([]);
-  const [exchangeLoading, setExchangeLoading] = useState(false);
+  const [_offers, setOffers] = useState<AdminOfferItem[]>([]);
+  const [_exchangeLoading, setExchangeLoading] = useState(false);
 
   // Audit state
   const [auditLogs, setAuditLogs] = useState<AdminAuditLogItem[]>([]);

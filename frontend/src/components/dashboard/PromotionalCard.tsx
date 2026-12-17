@@ -3,9 +3,25 @@ import { Award, ChevronRight, Zap, Target } from 'lucide-react';
 
 interface PromotionalCardProps {
   onViewRewards: () => void;
+  advertiserRank?: string | null;
 }
 
-export const PromotionalCard: React.FC<PromotionalCardProps> = ({ onViewRewards }) => {
+const RANK_COMMISSION_SUMMARY: Record<string, string> = {
+  BRONZE: 'Bronze (14.99% direct order fee)',
+  SILVER: 'Silver (12.99% direct order fee)',
+  GOLD: 'Gold (10.99% direct order fee)',
+  DIAMOND: 'Diamond (8.99% direct order fee)',
+  FOUNDING_ADVERTISER: 'Founding Advertiser (8.99% fee)',
+  OFFICIAL_PARTNERS: 'Official Partners (6.99% fee)',
+};
+
+export const PromotionalCard: React.FC<PromotionalCardProps> = ({
+  onViewRewards,
+  advertiserRank,
+}) => {
+  const rankKey = advertiserRank ? advertiserRank.toUpperCase() : null;
+  const activeRankLabel = rankKey ? RANK_COMMISSION_SUMMARY[rankKey] || rankKey : null;
+
   return (
     <div
       style={{
@@ -74,7 +90,7 @@ export const PromotionalCard: React.FC<PromotionalCardProps> = ({ onViewRewards 
           }}
         >
           <Award size={13} color="#D6A600" />
-          <span>Vendor Milestones</span>
+          <span>Commercial Rank Policy</span>
         </div>
 
         {/* Title */}
@@ -88,7 +104,7 @@ export const PromotionalCard: React.FC<PromotionalCardProps> = ({ onViewRewards 
             lineHeight: 1.25,
           }}
         >
-          Level Up Your Earnings
+          {activeRankLabel ? `Active Rank: ${activeRankLabel}` : 'G4X Partner & Rank Schedule'}
         </h3>
 
         {/* Description */}
@@ -101,18 +117,18 @@ export const PromotionalCard: React.FC<PromotionalCardProps> = ({ onViewRewards 
             maxWidth: '360px',
           }}
         >
-          Take more orders, unlock higher tiers and get more rewards!
+          Commercial advertiser ranks govern direct boost commission rates and are manually assigned by G4X Management.
         </p>
 
-        {/* Perk Highlights */}
+        {/* Policy Highlights */}
         <div style={{ display: 'flex', flexDirection: 'column', gap: '0.45rem', marginBottom: '1.5rem' }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', fontSize: '0.78rem', color: '#D4D4D8' }}>
             <Zap size={14} color="#D6A600" />
-            <span>Priority dispatch for high-payout raid carries</span>
+            <span>Direct Advertiser tiers range from 14.99% (Bronze) to 6.99% (Official Partners)</span>
           </div>
           <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', fontSize: '0.78rem', color: '#D4D4D8' }}>
             <Target size={14} color="#36C98F" />
-            <span>0% fee instant payouts on Diamond tier</span>
+            <span>No automated volume promotions — ranks require Management review</span>
           </div>
         </div>
       </div>
@@ -148,7 +164,7 @@ export const PromotionalCard: React.FC<PromotionalCardProps> = ({ onViewRewards 
             e.currentTarget.style.boxShadow = '0 4px 16px rgba(214, 166, 0, 0.35)';
           }}
         >
-          <span>View Rewards</span>
+          <span>View Rank Schedule</span>
           <ChevronRight size={15} />
         </button>
       </div>

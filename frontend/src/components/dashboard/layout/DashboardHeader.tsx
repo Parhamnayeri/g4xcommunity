@@ -31,6 +31,12 @@ export const DashboardHeader: React.FC<DashboardHeaderProps> = ({
   const safeNotifications = Array.isArray(notifications) ? notifications : [];
   const unreadCount = safeNotifications.filter((n) => !n.read).length;
 
+  // Reset menus immediately on user change or logout
+  useEffect(() => {
+    setProfileOpen(false);
+    setNotificationsOpen(false);
+  }, [user.id]);
+
   // Close dropdowns when clicking outside
   useEffect(() => {
     const handleClickOutside = (e: MouseEvent) => {
@@ -64,7 +70,7 @@ export const DashboardHeader: React.FC<DashboardHeaderProps> = ({
         boxSizing: 'border-box',
       }}
     >
-      {/* Left: Mobile Menu Button + Search Input */}
+      {/* Left: Mobile Menu Button + Honest Search Status */}
       <div style={{ display: 'flex', alignItems: 'center', gap: '1rem', flex: 1, maxWidth: '520px' }}>
         {/* Mobile Hamburger Button */}
         <button
@@ -85,53 +91,56 @@ export const DashboardHeader: React.FC<DashboardHeaderProps> = ({
           <Menu size={22} />
         </button>
 
-        {/* Global Search Box */}
+        {/* Global Search Box — explicitly marked unavailable until backend cross-section search exists */}
         <div
           style={{
             display: 'flex',
             alignItems: 'center',
             gap: '0.65rem',
-            backgroundColor: 'rgba(20, 21, 27, 0.65)',
+            backgroundColor: 'rgba(20, 21, 27, 0.45)',
             backdropFilter: 'blur(12px)',
             WebkitBackdropFilter: 'blur(12px)',
-            border: '1px solid rgba(255, 255, 255, 0.08)',
+            border: '1px solid rgba(255, 255, 255, 0.06)',
             borderRadius: '10px',
             padding: '0.45rem 0.85rem',
             width: '100%',
-            transition: 'border-color 0.15s ease',
+            opacity: 0.75,
           }}
-          onFocusCapture={(e) => (e.currentTarget.style.borderColor = '#D6A600')}
-          onBlurCapture={(e) => (e.currentTarget.style.borderColor = 'rgba(255, 255, 255, 0.08)')}
+          title="Global cross-portal search is unavailable; use filters inside each workspace"
         >
           <Search size={16} color="#71717A" style={{ flexShrink: 0 }} />
           <input
             type="text"
-            placeholder="Search orders, games, transactions..."
+            placeholder="Global search unavailable — use page filters"
             value={searchQuery}
             onChange={(e) => onSearchChange(e.target.value)}
+            disabled
+            aria-label="Global search unavailable"
             style={{
               background: 'transparent',
               border: 'none',
               outline: 'none',
-              color: '#F4F4F5',
-              fontSize: '0.85rem',
+              color: '#A1A1AA',
+              fontSize: '0.82rem',
               width: '100%',
+              cursor: 'not-allowed',
             }}
           />
           <span
             style={{
-              fontSize: '0.68rem',
+              fontSize: '0.65rem',
               fontWeight: 700,
-              backgroundColor: 'rgba(255, 255, 255, 0.06)',
+              backgroundColor: 'rgba(255, 255, 255, 0.05)',
               color: '#71717A',
               padding: '2px 6px',
               borderRadius: '4px',
               border: '1px solid rgba(255, 255, 255, 0.08)',
               flexShrink: 0,
+              textTransform: 'uppercase',
             }}
             className="search-shortcut-badge"
           >
-            ⌘K
+            Unavailable
           </span>
         </div>
       </div>

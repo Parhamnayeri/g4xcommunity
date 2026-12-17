@@ -25,7 +25,7 @@ interface CardToCardDepositFormProps {
 
 export const CardToCardDepositForm: React.FC<CardToCardDepositFormProps> = ({
   bankDetails,
-  ratesAndPolicies,
+  ratesAndPolicies: _ratesAndPolicies,
   initialData,
   onBack,
   onContinue,
@@ -34,81 +34,90 @@ export const CardToCardDepositForm: React.FC<CardToCardDepositFormProps> = ({
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [copiedCard, setCopiedCard] = useState(false);
   const [uploadingReceipt, setUploadingReceipt] = useState(false);
-  const [_loadingQuote, setLoadingQuote] = useState(false);
+  const [loadingQuote, setLoadingQuote] = useState(false);
+  const [quoteError, setQuoteError] = useState<string | null>(null);
+  const quoteGenRef = React.useRef(0);
+  const quoteAbortRef = React.useRef<AbortController | null>(null);
 
   // Quick preset USD buttons
   const presets = ['25', '50', '100', '250', '500', '1000'];
 
-  // Calculate live exchange quote
-  useEffect(() => {
-    const parsedUsd = parseFloat(formData.amountUsd);
+  const isBankConfigured = Boolean(bankDetails?.isConfigured && bankDetails?.cardNumber?.trim());
+
+  const requestAuthoritativeQuote = React.useCallback(async (usdStr: string) => {
+    const parsedUsd = parseFloat(usdStr);
     if (isNaN(parsedUsd) || parsedUsd <= 0) {
+      if (quoteAbortRef.current) {
+        quoteAbortRef.current.abort();
+      }
+      setLoadingQuote(false);
+      setQuoteError(null);
       setFormData((prev) => ({ ...prev, quote: null }));
       return;
     }
 
-    const timer = setTimeout(async () => {
-      setLoadingQuote(true);
-      const cents = Math.round(parsedUsd * 100);
-      try {
-        const res = await fetchIrtQuote({ amountCents: cents });
-        if (res && res.success && res.quote) {
-          setFormData((prev) => ({ ...prev, quote: res.quote }));
-        } else {
-          // Fallback quote
-          const rate = ratesAndPolicies?.adminUsdIrtRate || 112000;
-          const feeRate = ratesAndPolicies?.incomingIrtFeeRate || 0.015;
-          const baseIrt = Math.round(parsedUsd * rate);
-          const feeIrt = Math.round(baseIrt * feeRate);
-          setFormData((prev) => ({
-            ...prev,
-            quote: {
-              targetUsdCents: cents,
-              adminUsdIrtRate: rate,
-              incomingIrtFeeRate: feeRate,
-              baseIrtAmount: baseIrt,
-              feeIrtAmount: feeIrt,
-              totalIrtAmount: baseIrt + feeIrt,
-              quoteExpiresAt: new Date(Date.now() + 15 * 60000).toISOString(),
-              quoteHash: 'mock-hash',
-            },
-          }));
-        }
-      } catch {
-        const rate = ratesAndPolicies?.adminUsdIrtRate || 112000;
-        const feeRate = ratesAndPolicies?.incomingIrtFeeRate || 0.015;
-        const baseIrt = Math.round(parsedUsd * rate);
-        const feeIrt = Math.round(baseIrt * feeRate);
-        setFormData((prev) => ({
-          ...prev,
-          quote: {
-            targetUsdCents: cents,
-            adminUsdIrtRate: rate,
-            incomingIrtFeeRate: feeRate,
-            baseIrtAmount: baseIrt,
-            feeIrtAmount: feeIrt,
-            totalIrtAmount: baseIrt + feeIrt,
-            quoteExpiresAt: new Date(Date.now() + 15 * 60000).toISOString(),
-            quoteHash: 'mock-hash',
-          },
-        }));
-      } finally {
+    if (quoteAbortRef.current) {
+      quoteAbortRef.current.abort();
+    }
+    const controller = new AbortController();
+    quoteAbortRef.current = controller;
+    const reqGen = ++quoteGenRef.current;
+
+    setLoadingQuote(true);
+    setQuoteError(null);
+    const cents = Math.round(parsedUsd * 100);
+    try {
+      const res = await fetchIrtQuote({ amountCents: cents, signal: controller.signal });
+      if (reqGen !== quoteGenRef.current || controller.signal.aborted) return;
+      if (res && res.success && res.quote && res.quote.quoteHash) {
+        setFormData((prev) => ({ ...prev, quote: res.quote }));
+        setQuoteError(null);
+      } else {
+        setFormData((prev) => ({ ...prev, quote: null }));
+        setQuoteError(res?.error || 'Unable to obtain an authoritative IRT quote.');
+      }
+    } catch (err: unknown) {
+      if (
+        (err instanceof Error && err.name === 'AbortError') ||
+        reqGen !== quoteGenRef.current ||
+        controller.signal.aborted
+      ) {
+        return;
+      }
+      setFormData((prev) => ({ ...prev, quote: null }));
+      setQuoteError(
+        err instanceof Error ? err.message : 'Authoritative IRT quote service is unavailable.'
+      );
+    } finally {
+      if (reqGen === quoteGenRef.current && !controller.signal.aborted) {
         setLoadingQuote(false);
       }
+    }
+  }, []);
+
+  // Calculate live authoritative exchange quote
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      void requestAuthoritativeQuote(formData.amountUsd);
     }, 300);
 
-    return () => clearTimeout(timer);
-  }, [formData.amountUsd, ratesAndPolicies]);
+    return () => {
+      clearTimeout(timer);
+      if (quoteAbortRef.current) {
+        quoteAbortRef.current.abort();
+      }
+    };
+  }, [formData.amountUsd, requestAuthoritativeQuote]);
 
-  // Handle card copy
+  // Handle card copy (only when bank details are authoritatively configured)
   const handleCopyCard = () => {
-    const num = bankDetails?.cardNumber || '5022-2910-8834-1122';
-    navigator.clipboard.writeText(num.replace(/[^0-9]/g, ''));
+    if (!isBankConfigured || !bankDetails?.cardNumber) return;
+    navigator.clipboard.writeText(bankDetails.cardNumber.replace(/[^0-9]/g, ''));
     setCopiedCard(true);
     setTimeout(() => setCopiedCard(false), 2500);
   };
 
-  // Handle receipt image upload
+  // Handle receipt image upload (fail-closed: never accept a synthetic local receipt key)
   const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
@@ -125,6 +134,7 @@ export const CardToCardDepositForm: React.FC<CardToCardDepositFormProps> = ({
         ...prev,
         receiptPreview: base64,
         receiptFileName: file.name,
+        receiptFileKey: null,
       }));
 
       setUploadingReceipt(true);
@@ -134,11 +144,18 @@ export const CardToCardDepositForm: React.FC<CardToCardDepositFormProps> = ({
           setFormData((prev) => ({ ...prev, receiptFileKey: res.fileKey }));
           setErrors((prev) => ({ ...prev, receipt: '' }));
         } else {
-          // In local dev fallback, accept local file key
-          setFormData((prev) => ({ ...prev, receiptFileKey: `local-receipt-${Date.now()}` }));
+          setFormData((prev) => ({ ...prev, receiptFileKey: null }));
+          setErrors((prev) => ({
+            ...prev,
+            receipt: res.error || 'Receipt upload failed on server. Please retry.',
+          }));
         }
-      } catch {
-        setFormData((prev) => ({ ...prev, receiptFileKey: `local-receipt-${Date.now()}` }));
+      } catch (err: unknown) {
+        setFormData((prev) => ({ ...prev, receiptFileKey: null }));
+        setErrors((prev) => ({
+          ...prev,
+          receipt: err instanceof Error ? err.message : 'Receipt upload failed. Please try again.',
+        }));
       } finally {
         setUploadingReceipt(false);
       }
@@ -155,13 +172,30 @@ export const CardToCardDepositForm: React.FC<CardToCardDepositFormProps> = ({
     }));
   };
 
+  const isQuoteExpired = Boolean(
+    formData.quote?.quoteExpiresAt &&
+      new Date(formData.quote.quoteExpiresAt).getTime() <= Date.now()
+  );
+
   // Validation before review step
   const handleValidateAndContinue = () => {
     const newErrors: Record<string, string> = {};
 
+    if (!isBankConfigured) {
+      newErrors.bank = 'Official destination card details are not configured by Management. Card-to-Card deposits are temporarily unavailable.';
+    }
+
     const amount = parseFloat(formData.amountUsd);
     if (isNaN(amount) || amount < 10) {
       newErrors.amount = 'Minimum deposit amount is $10.00 USD.';
+    }
+
+    if (loadingQuote) {
+      newErrors.quote = 'Waiting for authoritative IRT quote calculation...';
+    } else if (!formData.quote || !formData.quote.quoteHash) {
+      newErrors.quote = quoteError || 'A valid authoritative IRT quote is required before continuing.';
+    } else if (isQuoteExpired) {
+      newErrors.quote = 'Your IRT exchange quote has expired. Please refresh the quote before continuing.';
     }
 
     if (!formData.senderCardLast4 || formData.senderCardLast4.trim().length !== 4) {
@@ -172,8 +206,11 @@ export const CardToCardDepositForm: React.FC<CardToCardDepositFormProps> = ({
       newErrors.evidenceRef = 'Please enter the bank tracking reference number (شماره پیگیری).';
     }
 
-    if (!formData.receiptFileKey && !formData.receiptPreview) {
-      newErrors.receipt = 'Please upload a bank payment receipt screenshot or PDF receipt.';
+    if (uploadingReceipt) {
+      newErrors.receipt = 'Receipt upload is still in progress. Please wait.';
+    } else if (!formData.receiptFileKey) {
+      newErrors.receipt =
+        errors.receipt || 'Please upload a verified bank payment receipt screenshot or PDF receipt.';
     }
 
     setErrors(newErrors);
@@ -197,54 +234,72 @@ export const CardToCardDepositForm: React.FC<CardToCardDepositFormProps> = ({
         </div>
       </div>
 
-      {/* ─── Official G4X Destination Card Box ────────────────────────────── */}
-      <div
-        style={{
-          borderRadius: '14px',
-          background: 'linear-gradient(135deg, rgba(59, 130, 246, 0.15) 0%, rgba(139, 92, 246, 0.15) 100%)',
-          border: '1.5px solid rgba(139, 92, 246, 0.35)',
-          padding: '1.25rem 1.5rem',
-          display: 'flex',
-          flexDirection: 'column',
-          gap: '0.75rem',
-        }}
-      >
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '0.5rem' }}>
-          <div>
-            <span style={{ fontSize: '0.72rem', color: '#C4B5FD', fontWeight: 700, textTransform: 'uppercase', letterSpacing: '0.08em' }}>
-              Official Destination Card ({bankDetails?.bankName || 'بانک پاسارگاد'})
-            </span>
-            <div style={{ fontSize: '1.35rem', fontWeight: 900, color: '#FFFFFF', letterSpacing: '0.06em', fontFamily: 'monospace', margin: '0.2rem 0' }}>
-              {bankDetails?.cardNumber || '5022-2910-8834-1122'}
+      {/* ─── Official G4X Destination Card Box (Authoritative Only) ──────── */}
+      {isBankConfigured ? (
+        <div
+          style={{
+            borderRadius: '14px',
+            background: 'linear-gradient(135deg, rgba(59, 130, 246, 0.15) 0%, rgba(139, 92, 246, 0.15) 100%)',
+            border: '1.5px solid rgba(139, 92, 246, 0.35)',
+            padding: '1.25rem 1.5rem',
+            display: 'flex',
+            flexDirection: 'column',
+            gap: '0.75rem',
+          }}
+        >
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '0.5rem' }}>
+            <div>
+              <span style={{ fontSize: '0.72rem', color: '#C4B5FD', fontWeight: 700, textTransform: 'uppercase', letterSpacing: '0.08em' }}>
+                Official Destination Card ({bankDetails.bankName || 'Official Bank Account'})
+              </span>
+              <div style={{ fontSize: '1.35rem', fontWeight: 900, color: '#FFFFFF', letterSpacing: '0.06em', fontFamily: 'monospace', margin: '0.2rem 0' }}>
+                {bankDetails.cardNumber}
+              </div>
+              <span style={{ fontSize: '0.8rem', color: '#A7A0B8', fontWeight: 600 }}>
+                {bankDetails.accountHolder || 'G4X Community Official Treasury'}
+              </span>
             </div>
-            <span style={{ fontSize: '0.8rem', color: '#A7A0B8', fontWeight: 600 }}>
-              {bankDetails?.accountHolder || 'سامانه پرداخت امن G4X Community'}
-            </span>
-          </div>
 
-          <button
-            type="button"
-            onClick={handleCopyCard}
-            style={{
-              display: 'inline-flex',
-              alignItems: 'center',
-              gap: '0.4rem',
-              padding: '0.6rem 1.1rem',
-              borderRadius: '999px',
-              backgroundColor: copiedCard ? '#10B981' : 'rgba(255, 255, 255, 0.08)',
-              color: '#FFFFFF',
-              border: '1px solid rgba(255, 255, 255, 0.15)',
-              fontSize: '0.8rem',
-              fontWeight: 700,
-              cursor: 'pointer',
-              transition: 'all 0.2s ease',
-            }}
-          >
-            {copiedCard ? <Check size={14} /> : <Copy size={14} />}
-            <span>{copiedCard ? 'Copied Card!' : 'Copy Card Number'}</span>
-          </button>
+            <button
+              type="button"
+              onClick={handleCopyCard}
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: '0.4rem',
+                padding: '0.6rem 1.1rem',
+                borderRadius: '999px',
+                backgroundColor: copiedCard ? '#10B981' : 'rgba(255, 255, 255, 0.08)',
+                color: '#FFFFFF',
+                border: '1px solid rgba(255, 255, 255, 0.15)',
+                fontSize: '0.8rem',
+                fontWeight: 700,
+                cursor: 'pointer',
+                transition: 'all 0.2s ease',
+              }}
+            >
+              {copiedCard ? <Check size={14} /> : <Copy size={14} />}
+              <span>{copiedCard ? 'Copied Card!' : 'Copy Card Number'}</span>
+            </button>
+          </div>
         </div>
-      </div>
+      ) : (
+        <div
+          role="alert"
+          style={{
+            borderRadius: '14px',
+            backgroundColor: 'rgba(239, 68, 68, 0.1)',
+            border: '1.5px solid rgba(239, 68, 68, 0.4)',
+            padding: '1.15rem 1.35rem',
+            color: '#FCA5A5',
+            fontSize: '0.85rem',
+            fontWeight: 600,
+          }}
+        >
+          {errors.bank ||
+            'Official G4X destination bank card details are not currently configured. Card-to-Card IRT deposits cannot be submitted right now.'}
+        </div>
+      )}
 
       {/* ─── Form Inputs Grid ─────────────────────────────────────────────── */}
       <div
@@ -312,8 +367,22 @@ export const CardToCardDepositForm: React.FC<CardToCardDepositFormProps> = ({
           </div>
           {errors.amount && <span style={{ fontSize: '0.75rem', color: '#EF4444', marginTop: '0.25rem', display: 'block' }}>{errors.amount}</span>}
 
-          {/* Live Quote Breakdown Pill */}
-          {formData.quote && (
+          {/* Authoritative Quote Breakdown / Unavailable / Expired States */}
+          {loadingQuote ? (
+            <div
+              style={{
+                marginTop: '0.65rem',
+                padding: '0.75rem 1rem',
+                borderRadius: '10px',
+                backgroundColor: 'rgba(139, 92, 246, 0.08)',
+                border: '1px solid rgba(139, 92, 246, 0.25)',
+                color: '#C4B5FD',
+                fontSize: '0.8rem',
+              }}
+            >
+              Fetching authoritative IRT quote from server...
+            </div>
+          ) : formData.quote && !isQuoteExpired ? (
             <div
               style={{
                 marginTop: '0.65rem',
@@ -334,9 +403,52 @@ export const CardToCardDepositForm: React.FC<CardToCardDepositFormProps> = ({
                   {formData.quote.totalIrtAmount.toLocaleString()} تومان
                 </strong>
               </div>
-              <div style={{ fontSize: '0.72rem', color: '#71717A' }}>
-                نرخ مصوب: ۱ دلار = {(formData.quote.adminUsdIrtRate || 112000).toLocaleString()} تومان
+              <div style={{ fontSize: '0.72rem', color: '#A7A0B8' }}>
+                نرخ مصوب: ۱ دلار = {formData.quote.adminUsdIrtRate.toLocaleString()} تومان • Valid until{' '}
+                {new Date(formData.quote.quoteExpiresAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
               </div>
+            </div>
+          ) : (
+            <div
+              role="alert"
+              style={{
+                marginTop: '0.65rem',
+                padding: '0.75rem 1rem',
+                borderRadius: '10px',
+                backgroundColor: 'rgba(239, 68, 68, 0.1)',
+                border: '1px solid rgba(239, 68, 68, 0.3)',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                flexWrap: 'wrap',
+                gap: '0.5rem',
+                fontSize: '0.8rem',
+                color: '#FCA5A5',
+              }}
+            >
+              <span>
+                {errors.quote ||
+                  quoteError ||
+                  (isQuoteExpired
+                    ? 'IRT quote expired. Request a fresh authoritative quote before continuing.'
+                    : 'Enter a valid USD amount to load an authoritative IRT quote.')}
+              </span>
+              <button
+                type="button"
+                onClick={() => void requestAuthoritativeQuote(formData.amountUsd)}
+                style={{
+                  padding: '0.35rem 0.75rem',
+                  borderRadius: '8px',
+                  backgroundColor: 'rgba(255, 255, 255, 0.08)',
+                  color: '#FFFFFF',
+                  border: '1px solid rgba(255, 255, 255, 0.2)',
+                  fontSize: '0.75rem',
+                  fontWeight: 700,
+                  cursor: 'pointer',
+                }}
+              >
+                Refresh Quote
+              </button>
             </div>
           )}
         </div>
@@ -470,8 +582,22 @@ export const CardToCardDepositForm: React.FC<CardToCardDepositFormProps> = ({
                   <span style={{ fontSize: '0.85rem', fontWeight: 700, color: '#FFFFFF', display: 'block' }}>
                     {formData.receiptFileName || 'payment-receipt.jpg'}
                   </span>
-                  <span style={{ fontSize: '0.72rem', color: '#10B981', fontWeight: 600 }}>
-                    {uploadingReceipt ? 'Uploading evidence...' : 'Receipt attached ready for audit'}
+                  <span
+                    style={{
+                      fontSize: '0.72rem',
+                      color: uploadingReceipt
+                        ? '#F5B942'
+                        : formData.receiptFileKey
+                          ? '#10B981'
+                          : '#EF4444',
+                      fontWeight: 600,
+                    }}
+                  >
+                    {uploadingReceipt
+                      ? 'Uploading evidence...'
+                      : formData.receiptFileKey
+                        ? 'Receipt verified and ready for audit'
+                        : 'Upload incomplete — remove and re-upload'}
                   </span>
                 </div>
               </div>

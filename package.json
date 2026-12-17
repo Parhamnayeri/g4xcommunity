@@ -92,6 +92,7 @@
     "test:exchange:acceptance": "ts-node scripts/test-exchange-acceptance.ts",
     "test:exchange:reorg": "node scripts/test-exchange-reorganization.cjs",
     "test:exchange:frontend": "node scripts/test-exchange-frontend-behavior.cjs",
+    "test:frontend:remediation": "node scripts/test-task005-remediation-frontend.cjs",
     "test:phase7": "ts-node src/test/website_phase7_operations_suite.ts",
     "test:phase8": "ts-node src/test/website_phase8_admin_owner_suite.ts",
     "test:phase9": "ts-node src/test/website_phase9_profile_booster_settings_suite.ts",
