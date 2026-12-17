@@ -187,7 +187,7 @@ export const DashboardHeader: React.FC<DashboardHeaderProps> = ({
               notifications={safeNotifications}
               onClose={() => setNotificationsOpen(false)}
               onMarkAllAsRead={onMarkAllNotificationsRead}
-              onItemClick={(id) => {
+              onItemClick={(_id) => {
                 setNotificationsOpen(false);
               }}
             />

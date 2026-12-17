@@ -1,4 +1,4 @@
-import { PolicySection, PolicyVersion } from '../types/policy';
+import { PolicyVersion } from '../types/policy';
 
 export interface PolicySectionSeed {
   sectionNumber: number;

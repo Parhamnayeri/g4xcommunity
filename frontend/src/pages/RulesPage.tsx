@@ -1,6 +1,6 @@
 import React, { useEffect, useState, useMemo } from 'react';
 import { fetchPublicPolicy } from '../services/policy';
-import { PolicyVersion, PolicySection } from '../types/policy';
+import { PolicyVersion } from '../types/policy';
 import { DEFAULT_PUBLIC_POLICY } from '../utils/defaultPublicPolicy';
 
 export const RulesPage: React.FC = () => {

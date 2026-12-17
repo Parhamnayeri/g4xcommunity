@@ -11,7 +11,7 @@ interface NotificationPanelProps {
 
 export const NotificationPanel: React.FC<NotificationPanelProps> = ({
   notifications = [],
-  onClose,
+  onClose: _onClose,
   onMarkAllAsRead,
   onItemClick,
 }) => {

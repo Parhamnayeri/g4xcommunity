@@ -1,5 +1,5 @@
 import React from 'react';
-import { X, Crown, Check, Zap, Award, Sparkles } from 'lucide-react';
+import { X, Crown, Check } from 'lucide-react';
 
 interface RewardsModalProps {
   onClose: () => void;

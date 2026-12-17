@@ -1,6 +1,5 @@
 import React, { useEffect, useState, useRef } from 'react';
 import { createPortal } from 'react-dom';
-import { Link } from 'react-router-dom';
 import { Button } from '../components/ui/Button';
 import { GameServiceCard } from '../components/landing/GameServiceCard';
 import { PartnerRoleCard, PartnerRoleConfig } from '../components/landing/PartnerRoleCard';
@@ -273,7 +272,7 @@ export const LandingPage: React.FC = () => {
             ? createPortal(
                 <div
                   ref={mascotFixedRef}
-                  onClick={(e) => {
+                  onClick={(_e) => {
                     if (scrollTRef.current > 0.35) {
                       window.scrollTo({ top: 0, behavior: 'smooth' });
                     } else {
@@ -323,7 +322,7 @@ export const LandingPage: React.FC = () => {
           <div
             ref={heroMascotAnchorRef}
             onMouseEnter={triggerHeroLeadership}
-            onClick={(e) => {
+            onClick={(_e) => {
               if (scrollTRef.current >= 0.85) {
                 window.scrollTo({ top: 0, behavior: 'smooth' });
               } else {

@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useCallback } from 'react';
-import { Clock, CreditCard, Bitcoin, Building2, ChevronRight, ChevronDown, Search, Filter, ShieldCheck, X } from 'lucide-react';
+import { Clock, CreditCard, Bitcoin, Building2, ChevronRight, ChevronDown, ShieldCheck, X } from 'lucide-react';
 import { DepositHistoryItem, LedgerHistoryItem } from '../../../types/wallet';
 import { fetchDepositHistory, fetchLedgerActivity } from '../../../services/wallet';
 
@@ -12,12 +12,12 @@ export const TransactionHistorySection: React.FC<TransactionHistorySectionProps>
 }) => {
   const [activeTab, setActiveTab] = useState<'deposits' | 'ledger'>('deposits');
   const [statusFilter, setStatusFilter] = useState<'ALL' | 'COMPLETED' | 'PENDING' | 'REJECTED'>('ALL');
-  const [searchQuery, setSearchQuery] = useState('');
+  const [searchQuery, _setSearchQuery] = useState('');
   
   // Data states
   const [deposits, setDeposits] = useState<DepositHistoryItem[]>([]);
   const [ledgerEntries, setLedgerEntries] = useState<LedgerHistoryItem[]>([]);
-  const [loading, setLoading] = useState(false);
+  const [_loading, setLoading] = useState(false);
   const [selectedDeposit, setSelectedDeposit] = useState<DepositHistoryItem | null>(null);
 
   // Fetch deposits

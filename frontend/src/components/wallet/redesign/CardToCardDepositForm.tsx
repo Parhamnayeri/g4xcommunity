@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { ArrowLeft, ArrowRight, Copy, Check, UploadCloud, AlertCircle, FileText, X } from 'lucide-react';
+import { ArrowLeft, ArrowRight, Copy, Check, UploadCloud, FileText, X } from 'lucide-react';
 import { OfficialBankDetailsData, RatesAndPoliciesData, IrtQuoteData } from '../../../types/wallet';
 import { fetchIrtQuote, uploadReceiptFile } from '../../../services/wallet';
 
@@ -34,7 +34,7 @@ export const CardToCardDepositForm: React.FC<CardToCardDepositFormProps> = ({
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [copiedCard, setCopiedCard] = useState(false);
   const [uploadingReceipt, setUploadingReceipt] = useState(false);
-  const [loadingQuote, setLoadingQuote] = useState(false);
+  const [_loadingQuote, setLoadingQuote] = useState(false);
 
   // Quick preset USD buttons
   const presets = ['25', '50', '100', '250', '500', '1000'];

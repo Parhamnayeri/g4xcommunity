@@ -11,7 +11,7 @@ interface WalletBalanceOverviewProps {
 
 export const WalletBalanceOverview: React.FC<WalletBalanceOverviewProps> = ({
   wallet,
-  breakdown,
+  breakdown: _breakdown,
   onDepositClick,
   onWithdrawClick,
 }) => {

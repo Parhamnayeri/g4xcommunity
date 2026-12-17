@@ -1,5 +1,5 @@
 import React from 'react';
-import { Clock, DollarSign, MessageSquare, ChevronRight, Swords, ShieldAlert } from 'lucide-react';
+import { Clock, MessageSquare, ChevronRight, Swords, ShieldAlert } from 'lucide-react';
 import { ActiveOrder } from '../../types/dashboard';
 
 interface OrderCardProps {

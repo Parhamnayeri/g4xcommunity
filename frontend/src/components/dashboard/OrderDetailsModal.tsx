@@ -1,5 +1,5 @@
 import React from 'react';
-import { X, Gamepad2, Clock, DollarSign, User, MessageSquare, CheckCircle, Copy } from 'lucide-react';
+import { X, Gamepad2, User, MessageSquare, Copy } from 'lucide-react';
 import { ActiveOrder } from '../../types/dashboard';
 
 interface OrderDetailsModalProps {

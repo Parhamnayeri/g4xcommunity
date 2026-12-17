@@ -1,5 +1,5 @@
 import React from 'react';
-import { Gamepad2, ArrowUpRight, Calendar, Sparkles } from 'lucide-react';
+import { Gamepad2, ArrowUpRight, Calendar } from 'lucide-react';
 
 interface WelcomeHeroProps {
   displayName: string;
