@@ -9,6 +9,7 @@ interface SidebarItemProps {
   badge?: string | number;
   badgeColor?: string;
   isCollapsed?: boolean;
+  isActive?: boolean;
   onClick?: () => void;
 }
 
@@ -19,10 +20,14 @@ export const SidebarItem: React.FC<SidebarItemProps> = ({
   badge,
   badgeColor = '#D6A600',
   isCollapsed = false,
+  isActive: isActiveProp,
   onClick,
 }) => {
   const location = useLocation();
-  const isActive = location.pathname === to || (to !== '/dashboard' && location.pathname.startsWith(to));
+  const isActive =
+    isActiveProp !== undefined
+      ? isActiveProp
+      : location.pathname === to || (to !== '/dashboard' && location.pathname.startsWith(to));
 
   return (
     <Link

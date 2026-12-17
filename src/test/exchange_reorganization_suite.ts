@@ -143,9 +143,15 @@ async function main() {
     // ─── 2. Component Separation, Naming, Navigation & Obsolete File Checks ────
     console.log('\n--- 2. Component Separation, Naming, Navigation & Cleanup ---');
     const appSrc = fs.readFileSync(path.join(process.cwd(), 'frontend', 'src', 'App.tsx'), 'utf8');
-    const overviewSrc = fs.readFileSync(path.join(process.cwd(), 'frontend', 'src', 'pages', 'ExchangeOverviewPage.tsx'), 'utf8');
+    const overviewSrc =
+      fs.readFileSync(path.join(process.cwd(), 'frontend', 'src', 'pages', 'ExchangeOverviewPage.tsx'), 'utf8') +
+      '\n' +
+      fs.readFileSync(path.join(process.cwd(), 'frontend', 'src', 'components', 'exchange', 'overview', 'ExchangePrimaryCards.tsx'), 'utf8');
     const tradingSrc = fs.readFileSync(path.join(process.cwd(), 'frontend', 'src', 'pages', 'ExchangeTradingDashboardPage.tsx'), 'utf8');
-    const layoutSrc = fs.readFileSync(path.join(process.cwd(), 'frontend', 'src', 'components', 'layout', 'DashboardLayout.tsx'), 'utf8');
+    const layoutSrc =
+      fs.readFileSync(path.join(process.cwd(), 'frontend', 'src', 'components', 'layout', 'DashboardLayout.tsx'), 'utf8') +
+      '\n' +
+      fs.readFileSync(path.join(process.cwd(), 'frontend', 'src', 'components', 'dashboard', 'layout', 'DashboardSidebar.tsx'), 'utf8');
     const headerSrc = fs.readFileSync(path.join(process.cwd(), 'frontend', 'src', 'components', 'layout', 'Header.tsx'), 'utf8');
     const buyOrderDetailSrc = fs.readFileSync(path.join(process.cwd(), 'frontend', 'src', 'pages', 'ExchangeBuyOrderDetailPage.tsx'), 'utf8');
     const tradeDetailSrc = fs.readFileSync(path.join(process.cwd(), 'frontend', 'src', 'pages', 'ExchangeTradeDetailPage.tsx'), 'utf8');

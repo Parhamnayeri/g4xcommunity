@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, useLocation } from 'react-router-dom';
 import {
   LayoutDashboard,
   Wallet,
@@ -38,6 +38,7 @@ export const DashboardSidebar: React.FC<DashboardSidebarProps> = ({
   onToggleCollapse,
 }) => {
   const { hasRole } = useAuth();
+  const location = useLocation();
   const [showMorePortals, setShowMorePortals] = useState(false);
 
   const canUseWallet = hasRole('advertiser', 'exchanger', 'booster', 'pilot', 'staff', 'manager', 'management', 'admin', 'owner');
@@ -232,6 +233,11 @@ export const DashboardSidebar: React.FC<DashboardSidebarProps> = ({
           label="Trading Dashboard"
           icon={Sparkles}
           isCollapsed={isCollapsed}
+          isActive={
+            location.pathname.startsWith('/exchange/dashboard') ||
+            location.pathname.startsWith('/exchange/orders') ||
+            location.pathname.startsWith('/exchange/trades')
+          }
           onClick={onMobileClose}
         />
 
@@ -268,6 +274,10 @@ export const DashboardSidebar: React.FC<DashboardSidebarProps> = ({
                   label="Exchange Overview"
                   icon={TrendingUp}
                   isCollapsed={isCollapsed}
+                  isActive={
+                    location.pathname === '/exchange' ||
+                    location.pathname.startsWith('/exchange/transactions')
+                  }
                   onClick={onMobileClose}
                 />
                 {canUseAdvertiser && (
