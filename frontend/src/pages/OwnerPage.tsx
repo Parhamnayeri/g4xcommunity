@@ -38,6 +38,7 @@ import { DepositQueueWorkspace } from '../components/admin/DepositQueueWorkspace
 import { RulesManagementWorkspace } from '../components/admin/RulesManagementWorkspace';
 import { OwnerFinanceCenter } from '../components/owner/finance/OwnerFinanceCenter';
 import { ExchangeManagementWorkspace } from '../components/owner/ExchangeManagementWorkspace';
+import { OwnerWorkspaceNavigation } from '../components/owner/navigation/OwnerWorkspaceNavigation';
 
 export type OwnerTab =
   | 'overview'
@@ -58,7 +59,7 @@ export type OwnerTab =
   | 'security'
   | 'backups';
 
-const VALID_OWNER_TABS: OwnerTab[] = [
+export const VALID_OWNER_TABS: OwnerTab[] = [
   'overview',
   'finance',
   'orders',
@@ -92,8 +93,10 @@ export const OwnerPage: React.FC<{ defaultTab?: OwnerTab }> = ({ defaultTab = 'o
   useEffect(() => {
     if (tabParam && VALID_OWNER_TABS.includes(tabParam)) {
       setActiveTab(tabParam);
+    } else {
+      setActiveTab(defaultTab);
     }
-  }, [tabParam]);
+  }, [tabParam, defaultTab]);
 
   const handleTabChange = (newTab: OwnerTab) => {
     setActiveTab(newTab);
@@ -402,59 +405,8 @@ export const OwnerPage: React.FC<{ defaultTab?: OwnerTab }> = ({ defaultTab = 'o
         </div>
       </div>
 
-      {/* Navigation Sub-Tabs */}
-      <div
-        style={{
-          display: 'flex',
-          flexWrap: 'wrap',
-          gap: '0.5rem',
-          borderBottom: '1px solid var(--border-subtle)',
-          paddingBottom: '0.75rem',
-        }}
-      >
-        {[
-          { key: 'overview', label: 'Executive Overview', icon: '🏛️' },
-          { key: 'exchange', label: 'Exchange Management (Games & Currencies)', icon: '💱' },
-          { key: 'finance', label: 'Financial Management', icon: '💰' },
-          { key: 'orders', label: 'Order Workspace', icon: '📦' },
-          { key: 'users', label: 'User Management', icon: '👥' },
-          { key: 'deposits', label: 'Manual IRT Deposits', icon: '💳' },
-          { key: 'withdrawals', label: 'Withdrawal Queue', icon: '💸' },
-          { key: 'applications', label: 'Member Applications', icon: '📋' },
-          { key: 'games', label: 'Games & Services', icon: '🎮' },
-          { key: 'discord', label: 'Discord Channels', icon: '💬' },
-          { key: 'rules', label: 'Rules & Policies', icon: '⚖️' },
-          { key: 'config', label: 'Financial Configuration', icon: '⚙️' },
-          { key: 'ledgers', label: 'Wallets & Ledgers', icon: '📈' },
-          { key: 'gates', label: 'Feature Gates Status', icon: '🔒' },
-          { key: 'audit', label: 'Executive Audit Logs', icon: '📜' },
-          { key: 'security', label: 'Security & Health', icon: '🛡️' },
-          { key: 'backups', label: 'Drive Backups & Recovery', icon: '💾' },
-        ].map((t) => (
-          <button
-            key={t.key}
-            type="button"
-            onClick={() => handleTabChange(t.key as OwnerTab)}
-            style={{
-              padding: '0.55rem 1rem',
-              borderRadius: 'var(--radius-sm)',
-              border: t.key === 'exchange' ? '1px solid rgba(250, 204, 21, 0.35)' : 'none',
-              backgroundColor: activeTab === t.key ? 'var(--bg-surface-hover)' : 'transparent',
-              color: activeTab === t.key ? 'var(--accent-lime)' : t.key === 'exchange' ? '#FACC15' : 'var(--text-muted)',
-              fontWeight: 600,
-              fontSize: '0.85rem',
-              cursor: 'pointer',
-              display: 'flex',
-              alignItems: 'center',
-              gap: '0.45rem',
-              transition: 'all 0.15s ease',
-            }}
-          >
-            <span>{t.icon}</span>
-            <span>{t.label}</span>
-          </button>
-        ))}
-      </div>
+      {/* Categorized Accordion Workspace Navigation */}
+      <OwnerWorkspaceNavigation activeTab={activeTab} onSelectTab={handleTabChange} />
 
       {/* ───────────────────────────────────────────────────────────────────────────── */}
       {/* TAB 1: EXECUTIVE OVERVIEW                                                     */}

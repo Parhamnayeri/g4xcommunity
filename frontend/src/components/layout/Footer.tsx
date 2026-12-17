@@ -8,6 +8,8 @@ export const Footer: React.FC = () => {
       style={{
         marginTop: 'auto',
         backgroundColor: 'var(--bg-surface)',
+        backdropFilter: 'blur(16px)',
+        WebkitBackdropFilter: 'blur(16px)',
         borderTop: '1px solid var(--border-subtle)',
         padding: '3.5rem 0 2rem 0',
       }}

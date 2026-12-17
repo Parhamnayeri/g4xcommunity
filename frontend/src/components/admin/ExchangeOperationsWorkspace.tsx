@@ -1337,9 +1337,9 @@ export const ExchangeOperationsWorkspace: React.FC = () => {
                         </span>
                       </td>
                       <td style={{ padding: '12px 10px' }}>
-                        {p.bankReceiptUrl ? (
+                        {(p.receiptUrl || (p as any).bankReceiptUrl) ? (
                           <a
-                            href={p.bankReceiptUrl}
+                            href={p.receiptUrl || (p as any).bankReceiptUrl}
                             target="_blank"
                             rel="noopener noreferrer"
                             style={{ color: '#38BDF8', fontSize: '0.8rem' }}

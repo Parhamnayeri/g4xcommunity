@@ -855,7 +855,7 @@ export const ExchangeTradeDetailPage: React.FC = () => {
         )}
 
         {/* Phase 7: ADDITIONAL PROOF REQUESTED BANNER */}
-        {trade.status === 'ADDITIONAL_PROOF_REQUESTED' && (
+        {(trade.status as string) === 'ADDITIONAL_PROOF_REQUESTED' && (
           <div
             style={{
               backgroundColor: 'rgba(249, 115, 22, 0.12)',

@@ -166,3 +166,86 @@ export interface DashboardTransactionsResponse {
     totalPages: number;
   };
 }
+
+export interface DashboardUser {
+  id: string;
+  username: string;
+  displayName: string;
+  avatarUrl: string;
+  role: string;
+  roleBadge: string;
+  vendorTier: string;
+  email: string;
+  discordTag: string;
+  memberSince: string;
+}
+
+export interface KpiCardData {
+  id: string;
+  title: string;
+  amount: string;
+  amountCents: number;
+  statusText?: string;
+  description: string;
+  trendText?: string;
+  trendPositive?: boolean | null;
+  accentColor: string;
+  iconName: 'wallet' | 'gamepad' | 'clock' | 'trending-up';
+}
+
+export interface ChartDataPoint {
+  date: string;
+  label: string;
+  amount: number;
+  amountFormatted: string;
+  ordersCount: number;
+}
+
+export interface ChartRangeDataset {
+  periodLabel: string;
+  totalEarnings: string;
+  growthPercentage: string;
+  growthPositive: boolean;
+  points: ChartDataPoint[];
+}
+
+export interface ActiveOrder {
+  id: number;
+  orderRef: string;
+  game: string;
+  gameSlug: 'wow' | 'diablo4' | 'poe2' | 'tarkov';
+  serviceTitle: string;
+  status: 'In Progress' | 'Assigned' | 'Pending Review' | 'Completed';
+  statusColor: string;
+  remainingTime: string;
+  earnings: string;
+  earningsCents: number;
+  role: string;
+  discordChannel: string;
+  discordUrl: string;
+  customerName: string;
+  notes: string;
+  progressPercentage: number;
+  createdAt: string;
+}
+
+export interface RecentActivityItem {
+  id: number;
+  type: 'order_completed' | 'withdrawal_pending' | 'order_payment' | 'kyc_verified' | 'system_alert';
+  title: string;
+  description: string;
+  timestamp: string;
+  amount: string | null;
+  status: 'success' | 'warning' | 'info' | 'error';
+  statusColor: string;
+}
+
+export interface DashboardNotification {
+  id: number;
+  title: string;
+  message: string;
+  timeAgo: string;
+  read: boolean;
+  type: 'order' | 'finance' | 'system';
+}
+

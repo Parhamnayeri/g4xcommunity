@@ -11,6 +11,7 @@ import {
   ChannelsWorkspace,
 } from '../components/admin/NativeAdminModules';
 import { ExchangeOperationsWorkspace } from '../components/admin/ExchangeOperationsWorkspace';
+import { AdminWorkspaceNavigation } from '../components/admin/navigation/AdminWorkspaceNavigation';
 import {
   AdminOverviewResponse,
   AdminDepositItem,
@@ -42,7 +43,7 @@ export type AdminTab =
   | 'audit'
   | 'roles';
 
-const VALID_ADMIN_TABS: AdminTab[] = [
+export const VALID_ADMIN_TABS: AdminTab[] = [
   'overview',
   'orders',
   'users',
@@ -70,8 +71,10 @@ export const AdminPage: React.FC<{ defaultTab?: AdminTab }> = ({ defaultTab = 'o
   useEffect(() => {
     if (tabParam && VALID_ADMIN_TABS.includes(tabParam)) {
       setActiveTab(tabParam);
+    } else {
+      setActiveTab(defaultTab);
     }
-  }, [tabParam]);
+  }, [tabParam, defaultTab]);
 
   const handleTabChange = (newTab: AdminTab) => {
     setActiveTab(newTab);
@@ -272,54 +275,8 @@ export const AdminPage: React.FC<{ defaultTab?: AdminTab }> = ({ defaultTab = 'o
         </div>
       </div>
 
-      {/* Navigation Sub-Tabs */}
-      <div
-        style={{
-          display: 'flex',
-          gap: '0.5rem',
-          overflowX: 'auto',
-          borderBottom: '1px solid var(--border-subtle)',
-          paddingBottom: '0.5rem',
-        }}
-      >
-        {[
-          { key: 'overview', label: 'Overview & KPIs', icon: '📊' },
-          { key: 'orders', label: 'Order Workspace', icon: '📦' },
-          { key: 'users', label: 'User Management', icon: '👥' },
-          { key: 'deposits', label: 'Manual IRT Deposits', icon: '💳' },
-          { key: 'withdrawals', label: 'Withdrawal Queue', icon: '💸' },
-          { key: 'applications', label: 'Member Applications', icon: '📋' },
-          { key: 'exchange', label: 'Marketplace Oversight', icon: '🪙' },
-          { key: 'games', label: 'Games & Services', icon: '🎮' },
-          { key: 'discord', label: 'Discord Channels', icon: '💬' },
-          { key: 'audit', label: 'Audit Trail', icon: '📜' },
-          { key: 'roles', label: 'Role & Permissions', icon: '🛡️' },
-        ].map((t) => (
-          <button
-            key={t.key}
-            type="button"
-            onClick={() => handleTabChange(t.key as AdminTab)}
-            style={{
-              padding: '0.55rem 1rem',
-              borderRadius: 'var(--radius-sm)',
-              border: activeTab === t.key ? '1px solid rgba(250, 204, 21, 0.4)' : '1px solid transparent',
-              backgroundColor: activeTab === t.key ? 'var(--bg-surface-elevated)' : 'transparent',
-              color: activeTab === t.key ? 'var(--accent-yellow)' : 'var(--text-muted)',
-              fontWeight: 600,
-              fontSize: '0.85rem',
-              cursor: 'pointer',
-              display: 'flex',
-              alignItems: 'center',
-              gap: '0.45rem',
-              transition: 'all 0.15s ease',
-              boxShadow: activeTab === t.key ? '0 0 10px rgba(250, 204, 21, 0.08)' : 'none',
-            }}
-          >
-            <span>{t.icon}</span>
-            <span>{t.label}</span>
-          </button>
-        ))}
-      </div>
+      {/* Glassmorphic Form-Like Accordion Navigation */}
+      <AdminWorkspaceNavigation activeTab={activeTab} onSelectTab={handleTabChange} />
 
       {/* ───────────────────────────────────────────────────────────────────────────── */}
       {/* TAB 1: OVERVIEW & REAL KPIS                                                   */}

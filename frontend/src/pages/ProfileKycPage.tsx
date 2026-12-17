@@ -2,8 +2,10 @@ import React, { useState, useEffect, useCallback } from 'react';
 import { Link } from 'react-router-dom';
 import { LoadingState } from '../components/ui/LoadingState';
 import { fetchMyKyc, submitMyKyc, UserKycStatusResponse } from '../services/profileSettings';
+import { useAuth } from '../hooks/useAuth';
 
 export const ProfileKycPage: React.FC = () => {
+  const { user } = useAuth();
   const [loading, setLoading] = useState<boolean>(true);
   const [data, setData] = useState<UserKycStatusResponse | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -50,7 +52,7 @@ export const ProfileKycPage: React.FC = () => {
 
   useEffect(() => {
     loadKyc();
-  }, [loadKyc]);
+  }, [loadKyc, user]);
 
   const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>, target: 'identity' | 'selfie') => {
     const file = e.target.files?.[0];

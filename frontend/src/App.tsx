@@ -68,6 +68,7 @@ export const App: React.FC = () => {
             <Route path="/management" element={<RouteErrorBoundary routeName="Management Portal"><ManagementPage /></RouteErrorBoundary>} />
             <Route path="/management/orders" element={<RouteErrorBoundary routeName="Order Management"><ManagementPage defaultTab="orders" /></RouteErrorBoundary>} />
             <Route path="/KYCreview" element={<RouteErrorBoundary routeName="KYC Review"><KycReviewPage /></RouteErrorBoundary>} />
+            <Route path="/management/kyc" element={<Navigate to="/KYCreview" replace />} />
 
             {/* Admin Operations Portal — Website Phase 8 */}
             <Route path="/admin" element={<RouteErrorBoundary routeName="Admin Portal"><AdminPage /></RouteErrorBoundary>} />

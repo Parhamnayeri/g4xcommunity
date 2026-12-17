@@ -350,7 +350,7 @@ export const CryptoDepositPanel: React.FC<CryptoDepositPanelProps> = ({
           >
             <span>💡</span>
             <span>
-              Please use the <strong>Manual IRT Bank Transfer (کارت به کارت)</strong> method above to fund your wallet, or contact financial management.
+              Please use the <strong>Card to Card (IRT)</strong> method to fund your wallet, or contact financial management.
             </span>
           </div>
 

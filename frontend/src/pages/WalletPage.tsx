@@ -1,93 +1,85 @@
 import React, { useState, useEffect, useCallback } from 'react';
+import { Link } from 'react-router-dom';
 import { useAuth } from '../hooks/useAuth';
-import { WalletOverviewCards } from '../components/wallet/WalletOverviewCards';
-import { DepositMethodSelector, DepositMethod } from '../components/wallet/DepositMethodSelector';
-import { IrtDepositForm } from '../components/wallet/IrtDepositForm';
-import { CryptoDepositPanel } from '../components/wallet/CryptoDepositPanel';
-import { DepositHistoryTable } from '../components/wallet/DepositHistoryTable';
-import { LedgerActivityTable } from '../components/wallet/LedgerActivityTable';
-import { WithdrawalHistoryTable } from '../components/withdraw/WithdrawalHistoryTable';
-import { WithdrawModal } from '../components/wallet/WithdrawModal';
 import { LoadingState } from '../components/ui/LoadingState';
 import { ErrorState } from '../components/ui/ErrorState';
 import { Card } from '../components/ui/Card';
 import { WalletOverviewResponse } from '../types/wallet';
 import { fetchWalletOverview } from '../services/wallet';
+import { WithdrawModal } from '../components/wallet/WithdrawModal';
+import { WithdrawalHistoryTable } from '../components/withdraw/WithdrawalHistoryTable';
 
-// Allowed roles for wallet access: Advertisers, Exchangers, Boosters, Pilots, Staff, Management, Admin, Owner
-export const WALLET_ROLES = ['advertiser', 'exchanger', 'booster', 'pilot', 'staff', 'manager', 'admin', 'owner'];
+// Redesigned Fintech Components (Card to Card & NOWPayments)
+import { WalletHeaderBanner } from '../components/wallet/redesign/WalletHeaderBanner';
+import { WalletBalanceOverview } from '../components/wallet/redesign/WalletBalanceOverview';
+import { DepositWizard } from '../components/wallet/redesign/DepositWizard';
+import { TransactionHistorySection } from '../components/wallet/redesign/TransactionHistorySection';
+import { NeedHelpBanner } from '../components/wallet/redesign/NeedHelpBanner';
+
+export const WALLET_ROLES = ['advertiser', 'exchanger', 'booster', 'pilot', 'staff', 'manager', 'management', 'admin', 'owner'];
 
 export const WalletPage: React.FC = () => {
-  const { user, status, hasRole } = useAuth();
+  const { user, status, hasRole, loginUrl } = useAuth();
 
   const [data, setData] = useState<WalletOverviewResponse | null>(null);
   const [loading, setLoading] = useState<boolean>(true);
-  const [refreshing, setRefreshing] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
-  const [activeDepositMethod, setActiveDepositMethod] = useState<DepositMethod>('irt');
-  const [activeHistoryTab, setActiveHistoryTab] = useState<'deposits' | 'withdrawals' | 'ledger'>('deposits');
   const [refreshTrigger, setRefreshTrigger] = useState<number>(0);
-  const [showWithdrawModal, setShowWithdrawModal] = useState<boolean>(false);
   const [notification, setNotification] = useState<{ message: string; type: 'success' | 'info' } | null>(null);
+  const [showWithdrawModal, setShowWithdrawModal] = useState(false);
 
   const loadOverview = useCallback(async (isSilent = false) => {
     if (!isSilent) setLoading(true);
-    else setRefreshing(true);
     setError(null);
 
     try {
       const res = await fetchWalletOverview();
-      if (res.success) {
+      if (res && res.success) {
         setData(res);
       } else {
-        setError(res.error || 'Failed to retrieve authoritative wallet overview.');
+        setError(res?.error || 'Failed to retrieve authoritative wallet overview.');
       }
     } catch (err: any) {
-      if (err.status === 401) {
-        window.location.href = '/auth/discord';
+      if (err?.status === 401) {
+        window.location.href = loginUrl;
         return;
       }
-      setError(err.message || 'Unable to connect to financial wallet services.');
+      setError(err?.message || 'Unable to connect to financial wallet services.');
     } finally {
       setLoading(false);
-      setRefreshing(false);
     }
-  }, []);
+  }, [loginUrl]);
 
   useEffect(() => {
     if (status === 'authenticated') {
       loadOverview();
+    } else if (status === 'unauthenticated') {
+      setData(null);
+      setLoading(false);
     }
-  }, [loadOverview, status]);
-
-  // If pure booster account (canDeposit === false), default to withdrawals tab
-  useEffect(() => {
-    if (data?.user?.canDeposit === false && activeHistoryTab === 'deposits') {
-      setActiveHistoryTab('withdrawals');
-    }
-  }, [data?.user?.canDeposit, activeHistoryTab]);
+  }, [loadOverview, status, user]);
 
   const showNotification = (message: string, type: 'success' | 'info' = 'success') => {
     setNotification({ message, type });
     setTimeout(() => {
       setNotification(null);
-    }, 6000);
+    }, 5000);
   };
 
   const handleDepositSuccess = () => {
-    showNotification('Deposit request submitted successfully! It is now pending verification.');
+    showNotification('Deposit request queued! It is now pending verification.');
     setRefreshTrigger((prev) => prev + 1);
     loadOverview(true);
   };
 
-  if (status === 'loading' || loading) {
-    return <LoadingState message="Loading your G4X Unified USD Wallet & Ledger..." />;
-  }
-
-  // Permissions Guard (Section 2)
-  const userRoles = user?.roles || [];
+  // RBAC Guard (Authoritative WALLET_ROLES check)
+  const userRoles = (user?.roles || []).map((r) => r.toLowerCase());
   const isOwner = hasRole('owner');
   const hasWalletAccess = isOwner || WALLET_ROLES.some((r) => userRoles.includes(r));
+
+  if (status === 'loading' || (loading && !data && !error && hasWalletAccess)) {
+    return <LoadingState message="Loading your G4X Unified USD Wallet & Ledger..." />;
+  }
 
   if (!hasWalletAccess) {
     return (
@@ -116,9 +108,9 @@ export const WalletPage: React.FC = () => {
             Your current account roles do not include wallet access.
           </p>
           <div style={{ display: 'flex', gap: '0.75rem', justifyContent: 'center', flexWrap: 'wrap' }}>
-            <a href="/dashboard" className="btn btn-outline btn-sm">
+            <Link to="/dashboard" className="btn btn-outline btn-sm">
               &larr; Return to Dashboard
-            </a>
+            </Link>
           </div>
         </Card>
       </div>
@@ -135,282 +127,206 @@ export const WalletPage: React.FC = () => {
     );
   }
 
-  const canDeposit = data.user.canDeposit !== false;
+  const canDeposit = data.user?.canDeposit !== false;
+
+  const safeRatesAndPolicies = data.ratesAndPolicies || {
+    adminUsdIrtRate: 112000,
+    incomingIrtFeeRate: 0.015,
+    isCryptoActive: true,
+    cryptoLiveCollectionEnabled: true,
+    liveCreditsEnabled: true,
+    quoteTtlMinutes: 15,
+  };
+
+  const safeBankDetails = data.bankDetails || {
+    bankName: 'Not configured',
+    cardNumber: '',
+    accountHolder: '',
+    iban: '',
+    isConfigured: false,
+  };
 
   return (
-    <div style={{ minHeight: '100vh', backgroundColor: 'var(--bg-main)', padding: '2rem 1.5rem 4rem' }}>
-      <div style={{ maxWidth: '1240px', margin: '0 auto', display: 'flex', flexDirection: 'column', gap: '2rem' }}>
-        {/* Navigation Breadcrumb & Header */}
-        <div>
-          <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', fontSize: '0.82rem', color: 'var(--text-muted)', marginBottom: '0.75rem' }}>
-            <a href="/" style={{ color: 'var(--text-muted)', textDecoration: 'none' }}>Home</a>
-            <span>/</span>
-            <a href="/dashboard" style={{ color: 'var(--text-muted)', textDecoration: 'none' }}>Dashboard</a>
-            <span>/</span>
-            <span style={{ color: 'var(--accent-lime)', fontWeight: 700 }}>Unified Wallet</span>
-          </div>
-
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', flexWrap: 'wrap', gap: '1rem' }}>
-            <div>
-              <h1 style={{ fontSize: '2rem', fontWeight: 900, color: 'var(--text-primary)', letterSpacing: '-0.02em', margin: '0 0 0.35rem 0' }}>
-                Unified USD Wallet &amp; Balances
-              </h1>
-              <p style={{ fontSize: '0.88rem', color: 'var(--text-muted)', margin: 0 }}>
-                Manage your spendable liquid balance, request withdrawals, and audit immutable double-entry ledger activity.
-              </p>
-            </div>
-
-            <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap', alignItems: 'center' }}>
-              <button
-                onClick={() => setShowWithdrawModal(true)}
-                disabled={data.wallet.isFrozen}
-                className="btn btn-primary btn-sm"
-                style={{
-                  backgroundColor: 'var(--accent-lime, #ccff00)',
-                  color: '#000',
-                  fontWeight: 800,
-                  border: 'none',
-                  display: 'inline-flex',
-                  alignItems: 'center',
-                  gap: '0.4rem',
-                }}
-              >
-                <span>💸</span>
-                <span>Withdraw Funds</span>
-              </button>
-
-              <button
-                onClick={() => loadOverview(true)}
-                disabled={refreshing || loading}
-                className="btn btn-outline btn-sm"
-              >
-                {refreshing ? 'Updating...' : '↻ Sync Balances'}
-              </button>
-
-              <a href="/dashboard" className="btn btn-outline btn-sm">
-                &larr; Dashboard
-              </a>
-            </div>
-          </div>
-        </div>
-
-        {/* Global Toast Notification */}
+    <div
+      style={{
+        minHeight: '100vh',
+        backgroundColor: 'transparent',
+        padding: '1.25rem 1.5rem 4rem',
+      }}
+    >
+      <div
+        style={{
+          maxWidth: '1160px',
+          margin: '0 auto',
+          display: 'flex',
+          flexDirection: 'column',
+          gap: '1.75rem',
+        }}
+      >
         {notification && (
           <div
             style={{
-              padding: '1rem 1.25rem',
-              borderRadius: '8px',
-              backgroundColor: notification.type === 'success' ? 'rgba(204, 255, 0, 0.15)' : 'rgba(56, 189, 248, 0.15)',
-              border: `1px solid ${notification.type === 'success' ? 'var(--accent-lime)' : '#38bdf8'}`,
-              color: notification.type === 'success' ? 'var(--accent-lime)' : '#38bdf8',
+              position: 'fixed',
+              bottom: '24px',
+              left: '50%',
+              transform: 'translateX(-50%)',
+              backgroundColor: '#191426',
+              border: '1.5px solid #8B5CF6',
+              color: '#FFFFFF',
+              padding: '12px 22px',
+              borderRadius: '999px',
               fontSize: '0.88rem',
-              fontWeight: 600,
+              fontWeight: 700,
+              boxShadow: '0 14px 40px rgba(0, 0, 0, 0.85), 0 0 20px rgba(139, 92, 246, 0.4)',
+              zIndex: 3500,
               display: 'flex',
-              justifyContent: 'space-between',
               alignItems: 'center',
+              gap: '10px',
+              animation: 'toastSlideUp 0.25s ease',
             }}
           >
+            <span style={{ color: '#D6A600' }}>⚡</span>
             <span>{notification.message}</span>
-            <button
-              onClick={() => setNotification(null)}
-              style={{ background: 'none', border: 'none', color: 'inherit', cursor: 'pointer', fontSize: '1.1rem' }}
-            >
-              ×
-            </button>
           </div>
         )}
 
-        {/* 1. Authoritative WalletV2 Overview Cards */}
-        <WalletOverviewCards
-          wallet={data.wallet}
-          breakdown={data.breakdown}
-          ratesAndPolicies={data.ratesAndPolicies}
-          onRefresh={() => loadOverview(true)}
-          isRefreshing={refreshing}
-          onOpenWithdraw={() => setShowWithdrawModal(true)}
-        />
+        <WalletHeaderBanner />
 
-        {/* 2. Deposit Rail Section (Locked for Booster accounts) */}
-        <div>
-          {canDeposit ? (
-            <div>
-              <DepositMethodSelector
-                activeMethod={activeDepositMethod}
-                onChange={setActiveDepositMethod}
-                isCryptoActive={data.ratesAndPolicies.isCryptoActive}
-              />
+        {data.wallet.isFrozen && (
+          <Card
+            style={{
+              padding: '1rem 1.25rem',
+              border: '1px solid rgba(239, 68, 68, 0.45)',
+              backgroundColor: 'rgba(239, 68, 68, 0.1)',
+              color: '#fca5a5',
+              fontSize: '0.88rem',
+            }}
+          >
+            <strong>Wallet Frozen:</strong> Withdrawals are currently disabled ({data.wallet.frozenUsd || '$0.00'} frozen). Contact management for review.
+          </Card>
+        )}
 
-              {activeDepositMethod === 'irt' ? (
-                <IrtDepositForm
-                  bankDetails={data.bankDetails}
-                  ratesAndPolicies={data.ratesAndPolicies}
-                  onSuccess={handleDepositSuccess}
-                />
-              ) : (
-                <CryptoDepositPanel
-                  ratesAndPolicies={data.ratesAndPolicies}
-                  onDepositSuccess={handleDepositSuccess}
-                />
-              )}
-            </div>
-          ) : (
-            /* Booster Deposit Lock Notice */
-            <Card
-              style={{
-                padding: '1.75rem',
-                backgroundColor: 'var(--bg-surface)',
-                border: '1px solid rgba(124, 58, 237, 0.35)',
-                borderRadius: '12px',
-              }}
-            >
-              <div style={{ display: 'flex', alignItems: 'center', gap: '1.25rem', flexWrap: 'wrap' }}>
-                <div
-                  style={{
-                    width: '54px',
-                    height: '54px',
-                    borderRadius: '50%',
-                    backgroundColor: 'rgba(124, 58, 237, 0.15)',
-                    border: '1px solid rgba(124, 58, 237, 0.3)',
-                    display: 'flex',
-                    alignItems: 'center',
-                    justifyContent: 'center',
-                    fontSize: '1.6rem',
-                  }}
-                >
-                  🔒
-                </div>
-                <div style={{ flex: 1, minWidth: '260px' }}>
-                  <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', marginBottom: '0.25rem' }}>
-                    <h3 style={{ fontSize: '1.15rem', fontWeight: 800, color: 'var(--text-primary)', margin: 0 }}>
-                      Wallet Deposits Locked for Booster Accounts
-                    </h3>
-                    <span className="badge badge-purple" style={{ fontSize: '0.68rem' }}>
-                      Automatic Order Credits Only
-                    </span>
-                  </div>
-                  <p style={{ fontSize: '0.85rem', color: 'var(--text-muted)', margin: 0, lineHeight: 1.5 }}>
-                    Direct wallet deposits are restricted to Advertisers and Management. As a Booster, your wallet balance
-                    is automatically credited from completed orders, referrals, and performance bonuses. You can withdraw
-                    your available liquid earnings anytime using the <strong>Withdraw Funds</strong> button.
-                  </p>
-                </div>
-                <div>
-                  <button
-                    onClick={() => setShowWithdrawModal(true)}
-                    disabled={data.wallet.isFrozen || parseFloat(data.wallet.availableUsd) <= 0}
-                    className="btn btn-primary"
-                    style={{
-                      backgroundColor: 'var(--accent-lime, #ccff00)',
-                      color: '#000',
-                      fontWeight: 800,
-                      padding: '0.7rem 1.4rem',
-                      border: 'none',
-                      display: 'inline-flex',
-                      alignItems: 'center',
-                      gap: '0.4rem',
-                    }}
-                  >
-                    <span>💸</span>
-                    <span>Withdraw Funds &rarr;</span>
-                  </button>
-                </div>
-              </div>
-            </Card>
-          )}
-        </div>
+        {/* SECTION 1: Wallet Overview (Balance Card) */}
+        <section id="wallet-balance-section">
+          <WalletBalanceOverview
+            wallet={data.wallet}
+            breakdown={data.breakdown}
+            onDepositClick={() => {
+              const el = document.getElementById('deposit-funds-section');
+              if (el) el.scrollIntoView({ behavior: 'smooth' });
+            }}
+            onWithdrawClick={() => {
+              if (!data.wallet.isFrozen) {
+                setShowWithdrawModal(true);
+              }
+            }}
+          />
+        </section>
 
-        {/* 3. Financial Activity Section (Tabs for Deposit History, Withdrawals, & Ledger Activity) */}
-        <div>
-          <div style={{ display: 'flex', borderBottom: '1px solid var(--border-subtle)', marginBottom: '1.25rem', gap: '1.5rem', flexWrap: 'wrap' }}>
-            {canDeposit && (
-              <button
-                type="button"
-                onClick={() => setActiveHistoryTab('deposits')}
+        {/* SECTION 2: Deposit Center (or Booster Deposit Lock Notice) */}
+        {canDeposit ? (
+          <DepositWizard
+            bankDetails={safeBankDetails}
+            ratesAndPolicies={safeRatesAndPolicies}
+            onDepositSuccess={handleDepositSuccess}
+          />
+        ) : (
+          <Card
+            style={{
+              padding: '1.75rem',
+              backgroundColor: 'var(--bg-surface)',
+              border: '1px solid rgba(124, 58, 237, 0.35)',
+              borderRadius: '12px',
+            }}
+          >
+            <div style={{ display: 'flex', alignItems: 'center', gap: '1.25rem', flexWrap: 'wrap' }}>
+              <div
                 style={{
-                  padding: '0.75rem 0.25rem',
-                  background: 'none',
-                  border: 'none',
-                  borderBottom: activeHistoryTab === 'deposits' ? '3px solid var(--accent-lime)' : '3px solid transparent',
-                  color: activeHistoryTab === 'deposits' ? 'var(--text-primary)' : 'var(--text-muted)',
-                  fontWeight: activeHistoryTab === 'deposits' ? 800 : 600,
-                  fontSize: '0.95rem',
-                  cursor: 'pointer',
-                  transition: 'all 0.2s ease',
+                  width: '54px',
+                  height: '54px',
+                  borderRadius: '50%',
+                  backgroundColor: 'rgba(124, 58, 237, 0.15)',
+                  border: '1px solid rgba(124, 58, 237, 0.3)',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  fontSize: '1.6rem',
                 }}
               >
-                Deposit Requests History
-              </button>
-            )}
+                🔒
+              </div>
+              <div style={{ flex: 1, minWidth: '260px' }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', marginBottom: '0.25rem' }}>
+                  <h3 style={{ fontSize: '1.15rem', fontWeight: 800, color: 'var(--text-primary)', margin: 0 }}>
+                    Wallet Deposits Locked for Booster Accounts
+                  </h3>
+                  <span className="badge badge-purple" style={{ fontSize: '0.68rem' }}>
+                    Automatic Order Credits Only
+                  </span>
+                </div>
+                <p style={{ fontSize: '0.85rem', color: 'var(--text-muted)', margin: 0, lineHeight: 1.5 }}>
+                  Direct wallet deposits are restricted to Advertisers, Exchangers, and Management. As a Booster, your wallet balance
+                  is automatically credited from completed orders, referrals, and performance bonuses. You can withdraw
+                  your available liquid earnings anytime using <strong>Withdraw Funds</strong>.
+                </p>
+              </div>
+              <div>
+                <button
+                  type="button"
+                  onClick={() => setShowWithdrawModal(true)}
+                  disabled={data.wallet.isFrozen || parseFloat(data.wallet.availableUsd.replace(/[^0-9.-]/g, '')) <= 0}
+                  className="btn btn-primary"
+                  style={{
+                    backgroundColor: 'var(--accent-lime, #D6A600)',
+                    color: '#000',
+                    fontWeight: 800,
+                    padding: '0.7rem 1.4rem',
+                    border: 'none',
+                  }}
+                >
+                  💸 Withdraw Funds &rarr;
+                </button>
+              </div>
+            </div>
+          </Card>
+        )}
 
-            <button
-              type="button"
-              onClick={() => setActiveHistoryTab('withdrawals')}
-              style={{
-                padding: '0.75rem 0.25rem',
-                background: 'none',
-                border: 'none',
-                borderBottom: activeHistoryTab === 'withdrawals' ? '3px solid var(--accent-lime)' : '3px solid transparent',
-                color: activeHistoryTab === 'withdrawals' ? 'var(--text-primary)' : 'var(--text-muted)',
-                fontWeight: activeHistoryTab === 'withdrawals' ? 800 : 600,
-                fontSize: '0.95rem',
-                cursor: 'pointer',
-                transition: 'all 0.2s ease',
-              }}
-            >
-              Withdrawal Requests History
-            </button>
+        {/* SECTION 3: Transaction History */}
+        <TransactionHistorySection refreshTrigger={refreshTrigger} />
 
-            <button
-              type="button"
-              onClick={() => setActiveHistoryTab('ledger')}
-              style={{
-                padding: '0.75rem 0.25rem',
-                background: 'none',
-                border: 'none',
-                borderBottom: activeHistoryTab === 'ledger' ? '3px solid var(--primary-purple)' : '3px solid transparent',
-                color: activeHistoryTab === 'ledger' ? 'var(--text-primary)' : 'var(--text-muted)',
-                fontWeight: activeHistoryTab === 'ledger' ? 800 : 600,
-                fontSize: '0.95rem',
-                cursor: 'pointer',
-                transition: 'all 0.2s ease',
-              }}
-            >
-              Ledger Journal Activity
-            </button>
-          </div>
+        {/* Withdrawal Requests History (authoritative contract preserved) */}
+        <WithdrawalHistoryTable
+          lastUpdated={refreshTrigger}
+          onBalanceSync={() => loadOverview(true)}
+        />
 
-          {activeHistoryTab === 'deposits' && canDeposit && (
-            <DepositHistoryTable refreshTrigger={refreshTrigger} />
-          )}
+        {/* SECTION 4: Need Help Support Banner */}
+        <NeedHelpBanner />
 
-          {activeHistoryTab === 'withdrawals' && (
-            <WithdrawalHistoryTable
-              lastUpdated={refreshTrigger}
-              onBalanceSync={() => loadOverview(true)}
-            />
-          )}
-
-          {activeHistoryTab === 'ledger' && (
-            <LedgerActivityTable refreshTrigger={refreshTrigger} />
-          )}
-        </div>
+        <WithdrawModal
+          isOpen={showWithdrawModal}
+          onClose={() => setShowWithdrawModal(false)}
+          availableUsd={data.wallet.availableUsd}
+          isFrozen={data.wallet.isFrozen}
+          frozenUsd={data.wallet.frozenUsd}
+          defaultPayoutAddress={data.wallet.payoutAddress}
+          defaultPayoutMethod={data.wallet.payoutMethod}
+          onSuccess={(msg) => {
+            showNotification(msg, 'success');
+            setRefreshTrigger((prev) => prev + 1);
+            loadOverview(true);
+          }}
+        />
       </div>
 
-      {/* Withdraw Funds Modal */}
-      <WithdrawModal
-        isOpen={showWithdrawModal}
-        onClose={() => setShowWithdrawModal(false)}
-        availableUsd={data.wallet.availableUsd}
-        isFrozen={data.wallet.isFrozen}
-        frozenUsd={data.wallet.frozenUsd}
-        defaultPayoutAddress={data.wallet.payoutAddress}
-        defaultPayoutMethod={data.wallet.payoutMethod}
-        onSuccess={(msg) => {
-          showNotification(msg, 'success');
-          setRefreshTrigger((prev) => prev + 1);
-          loadOverview(true);
-        }}
-      />
+      <style>{`
+        @keyframes toastSlideUp {
+          from { opacity: 0; transform: translate(-50%, 20px); }
+          to { opacity: 1; transform: translate(-50%, 0); }
+        }
+      `}</style>
     </div>
   );
 };
+
+export default WalletPage;
