@@ -569,6 +569,325 @@ async function runSuite() {
     const validEscrow = await assertTradeEscrowFunded(trade3.id);
     assert(validEscrow.status === 'RESERVED', '7.3 assertTradeEscrowFunded passes and returns RESERVED escrow for active funded trade');
 
+    // =========================================================================
+    // TEST 8: Wallet vs WalletV2 Consistency, Edge Cases & Concurrency (TASK-005.3 Fix D)
+    // =========================================================================
+    console.log('\n--- TEST 8: Wallet vs WalletV2 Consistency, Missing Wallets, Concurrency & Rollback ---');
+
+    async function setupScenarioBuyerAndTrade(
+      suffix: string,
+      opts: { legacy?: { balanceUsd: number; reservedBalance?: number } | null; v2?: { availableCents: number; reservedCents?: number } | null },
+      tradeUnits: string = '1000000'
+    ) {
+      const uid = `900000000000050${suffix}`;
+      await prisma.user.upsert({
+        where: { discordId: uid },
+        create: { discordId: uid, username: `p5_fixd_${suffix}`, displayName: `P5 FixD ${suffix}`, isActive: true },
+        update: { isActive: true },
+      });
+      await prisma.userRole.upsert({
+        where: { userId_roleKey: { userId: uid, roleKey: 'exchanger' } },
+        create: { userId: uid, roleKey: 'exchanger' },
+        update: {},
+      });
+      await prisma.exchangeKycRequest.upsert({
+        where: { userId: uid },
+        create: { userId: uid, status: 'APPROVED', approvedAt: new Date() },
+        update: { status: 'APPROVED' },
+      });
+      await prisma.exchangeUserPermission.upsert({
+        where: { userId: uid },
+        create: { userId: uid, canCreateBuyOrder: true, canSubmitSellOffer: true },
+        update: { canCreateBuyOrder: true, canSubmitSellOffer: true, isSuspended: false },
+      });
+
+      await prisma.wallet.deleteMany({ where: { userId: uid } });
+      await prisma.walletV2.deleteMany({ where: { userId: uid } });
+
+      if (opts.legacy) {
+        await prisma.wallet.create({
+          data: {
+            userId: uid,
+            balanceUsd: opts.legacy.balanceUsd,
+            reservedBalance: opts.legacy.reservedBalance ?? 0,
+            frozenBalance: 0,
+            isFrozen: false,
+          },
+        });
+      }
+      if (opts.v2) {
+        await prisma.walletV2.create({
+          data: {
+            userId: uid,
+            availableCents: opts.v2.availableCents,
+            reservedCents: opts.v2.reservedCents ?? 0,
+            frozenCents: 0,
+            isFrozen: false,
+          },
+        });
+      }
+
+      const scenOrder = await prisma.exchangeBuyOrder.create({
+        data: {
+          orderCode: `EXB-FIXD-${suffix}-${Date.now()}`,
+          buyerUserId: uid,
+          buyerDiscordId: uid,
+          gameId: game!.id,
+          currencyId: currency!.id,
+          pricePerUnitCents: 200, // $2.00 per 1M
+          unitLabelSnapshot: currency!.unitLabel,
+          unitMultiplierSnapshot: currency!.unitMultiplier,
+          minTradeBaseUnits: '1000000',
+          maxTradeBaseUnits: '5000000',
+          totalCapacityBaseUnits: '5000000',
+          reservedCapacityBaseUnits: '0',
+          remainingCapacityBaseUnits: '5000000',
+          filledCapacityBaseUnits: '0',
+          acceptedDeliveryMethodIdsJson: JSON.stringify([deliveryMethod!.id]),
+          status: 'ACTIVE',
+        },
+      });
+      const scenOffer = await submitSellOffer({
+        buyOrderId: scenOrder.id,
+        sellerUserId: SELLER_ID,
+        offeredAmountBaseUnits: tradeUnits,
+        deliveryMethodId: deliveryMethod!.id,
+      });
+      const scenTrade = await acceptSellOffer({
+        offerId: scenOffer.id,
+        buyerUserId: uid,
+      });
+      return { uid, trade: scenTrade };
+    }
+
+    // Scenario 1: Both balances match and are sufficient + clean refund
+    const s1 = await setupScenarioBuyerAndTrade('01', {
+      legacy: { balanceUsd: 5000 },
+      v2: { availableCents: 5000 },
+    });
+    const s1Pay = await payTradeWithWallet(s1.trade.id, s1.uid);
+    const [s1W1, s1W2] = await Promise.all([
+      prisma.wallet.findUnique({ where: { userId: s1.uid } }),
+      prisma.walletV2.findUnique({ where: { userId: s1.uid } }),
+    ]);
+    assert(
+      s1Pay.trade.status === 'PAYMENT_CONFIRMED' &&
+        s1W1?.balanceUsd === 5000 - s1.trade.buyerTotalPayableCents &&
+        s1W1?.reservedBalance === s1.trade.buyerTotalPayableCents &&
+        s1W2?.availableCents === 5000 - s1.trade.buyerTotalPayableCents &&
+        s1W2?.reservedCents === s1.trade.buyerTotalPayableCents,
+      '8.1 Matched Wallet & WalletV2 sufficient: both debited and reserved symmetrically'
+    );
+
+    // Scenario 2: WalletV2 sufficient (5000), legacy Wallet lower (50) -> succeeds without CHECK failure, legacy untouched, refund safe
+    const s2 = await setupScenarioBuyerAndTrade('02', {
+      legacy: { balanceUsd: 50, reservedBalance: 0 },
+      v2: { availableCents: 5000 },
+    });
+    const s2Pay = await payTradeWithWallet(s2.trade.id, s2.uid);
+    const [s2W1AfterPay, s2W2AfterPay] = await Promise.all([
+      prisma.wallet.findUnique({ where: { userId: s2.uid } }),
+      prisma.walletV2.findUnique({ where: { userId: s2.uid } }),
+    ]);
+    assert(
+      s2Pay.trade.status === 'PAYMENT_CONFIRMED' &&
+        s2W2AfterPay?.availableCents === 5000 - s2.trade.buyerTotalPayableCents &&
+        s2W2AfterPay?.reservedCents === s2.trade.buyerTotalPayableCents &&
+        s2W1AfterPay?.balanceUsd === 50 &&
+        s2W1AfterPay?.reservedBalance === 0,
+      '8.2 WalletV2 sufficient / legacy Wallet lower: succeeds via WalletV2 without SQLite CHECK failure or negative legacy balance'
+    );
+    await cancelExchangeTradeWithEscrowCheck({
+      tradeId: s2.trade.id,
+      actorUserId: ADMIN_ID,
+      actorRoles: ['admin'],
+      reason: 'Scenario 2 refund consistency check',
+    });
+    const [s2W1AfterRefund, s2W2AfterRefund] = await Promise.all([
+      prisma.wallet.findUnique({ where: { userId: s2.uid } }),
+      prisma.walletV2.findUnique({ where: { userId: s2.uid } }),
+    ]);
+    assert(
+      s2W2AfterRefund?.availableCents === 5000 &&
+        s2W2AfterRefund?.reservedCents === 0 &&
+        s2W1AfterRefund?.balanceUsd === 50 &&
+        s2W1AfterRefund?.reservedBalance === 0,
+      '8.2b Refund on Scenario 2 trade restores WalletV2 cleanly without minting phantom legacy balanceUsd'
+    );
+
+    // Scenario 3: Legacy Wallet sufficient (5000), WalletV2 lower (50) -> fail closed with INSUFFICIENT_FUNDS
+    const s3 = await setupScenarioBuyerAndTrade('03', {
+      legacy: { balanceUsd: 5000 },
+      v2: { availableCents: 50 },
+    });
+    let s3Rejected = false;
+    try {
+      await payTradeWithWallet(s3.trade.id, s3.uid);
+    } catch (err: any) {
+      s3Rejected = String(err?.message || '').includes('INSUFFICIENT_FUNDS');
+    }
+    const [s3W1, s3W2, s3Trade] = await Promise.all([
+      prisma.wallet.findUnique({ where: { userId: s3.uid } }),
+      prisma.walletV2.findUnique({ where: { userId: s3.uid } }),
+      prisma.exchangeTrade.findUnique({ where: { id: s3.trade.id } }),
+    ]);
+    assert(
+      s3Rejected &&
+        s3W1?.balanceUsd === 5000 &&
+        s3W1?.reservedBalance === 0 &&
+        s3W2?.availableCents === 50 &&
+        s3Trade?.status === 'AWAITING_PAYMENT',
+      '8.3 Legacy Wallet sufficient / WalletV2 lower: rejected cleanly with zero mutation'
+    );
+
+    // Scenario 4: Both insufficient
+    const s4 = await setupScenarioBuyerAndTrade('04', {
+      legacy: { balanceUsd: 50 },
+      v2: { availableCents: 50 },
+    });
+    let s4Rejected = false;
+    try {
+      await payTradeWithWallet(s4.trade.id, s4.uid);
+    } catch (err: any) {
+      s4Rejected = String(err?.message || '').includes('INSUFFICIENT_FUNDS');
+    }
+    assert(s4Rejected, '8.4 Both wallets insufficient: rejected cleanly');
+
+    // Scenario 5a: Missing legacy Wallet, WalletV2 sufficient -> succeeds without synthesizing legacy Wallet
+    const s5a = await setupScenarioBuyerAndTrade('05', {
+      legacy: null,
+      v2: { availableCents: 5000 },
+    });
+    const s5aPay = await payTradeWithWallet(s5a.trade.id, s5a.uid);
+    const [s5aW1, s5aW2] = await Promise.all([
+      prisma.wallet.findUnique({ where: { userId: s5a.uid } }),
+      prisma.walletV2.findUnique({ where: { userId: s5a.uid } }),
+    ]);
+    assert(
+      s5aPay.trade.status === 'PAYMENT_CONFIRMED' &&
+        s5aW1 === null &&
+        s5aW2?.availableCents === 5000 - s5a.trade.buyerTotalPayableCents &&
+        s5aW2?.reservedCents === s5a.trade.buyerTotalPayableCents,
+      '8.5a Missing legacy Wallet / sufficient WalletV2: succeeds and does not fabricate legacy Wallet row'
+    );
+
+    // Scenario 5b: Missing WalletV2, legacy Wallet sufficient -> succeeds without synthesizing WalletV2
+    const s5b = await setupScenarioBuyerAndTrade('06', {
+      legacy: { balanceUsd: 5000 },
+      v2: null,
+    });
+    const s5bPay = await payTradeWithWallet(s5b.trade.id, s5b.uid);
+    const [s5bW1, s5bW2] = await Promise.all([
+      prisma.wallet.findUnique({ where: { userId: s5b.uid } }),
+      prisma.walletV2.findUnique({ where: { userId: s5b.uid } }),
+    ]);
+    assert(
+      s5bPay.trade.status === 'PAYMENT_CONFIRMED' &&
+        s5bW2 === null &&
+        s5bW1?.balanceUsd === 5000 - s5b.trade.buyerTotalPayableCents &&
+        s5bW1?.reservedBalance === s5b.trade.buyerTotalPayableCents,
+      '8.5b Missing WalletV2 / sufficient legacy Wallet: succeeds and does not fabricate WalletV2 row'
+    );
+
+    // Scenario 5c: Missing both wallets -> 400 Buyer wallet not found
+    const s5c = await setupScenarioBuyerAndTrade('07', {
+      legacy: null,
+      v2: null,
+    });
+    let s5cRejected = false;
+    try {
+      await payTradeWithWallet(s5c.trade.id, s5c.uid);
+    } catch (err: any) {
+      s5cRejected = String(err?.message || '').includes('Buyer wallet not found');
+    }
+    assert(s5cRejected, '8.5c Missing both Wallet and WalletV2: rejected with Buyer wallet not found');
+
+    // Scenario 6: Repeated payment confirmation -> rejected with single debit & single escrow
+    let s6RepeatBlocked = false;
+    try {
+      await payTradeWithWallet(s1.trade.id, s1.uid);
+    } catch (err: any) {
+      s6RepeatBlocked = String(err?.message || '').includes('not awaiting payment');
+    }
+    const [s6PayCount, s6EscrowCount, s6W2] = await Promise.all([
+      prisma.exchangePayment.count({ where: { tradeId: s1.trade.id, status: 'CONFIRMED' } }),
+      prisma.exchangeEscrow.count({ where: { tradeId: s1.trade.id } }),
+      prisma.walletV2.findUnique({ where: { userId: s1.uid } }),
+    ]);
+    assert(
+      s6RepeatBlocked &&
+        s6PayCount === 1 &&
+        s6EscrowCount === 1 &&
+        s6W2?.availableCents === 5000 - s1.trade.buyerTotalPayableCents,
+      '8.6 Repeated payment confirmation rejected without duplicate charge or duplicate escrow'
+    );
+
+    // Scenario 7: Concurrent payment attempts -> exact 1 succeeds, 1 rejected, 1 charge, 1 escrow
+    const s7 = await setupScenarioBuyerAndTrade('08', {
+      legacy: { balanceUsd: 5000 },
+      v2: { availableCents: 5000 },
+    });
+    const [s7A, s7B] = await Promise.allSettled([
+      payTradeWithWallet(s7.trade.id, s7.uid),
+      payTradeWithWallet(s7.trade.id, s7.uid),
+    ]);
+    const s7ExactOne =
+      (s7A.status === 'fulfilled' && s7B.status === 'rejected') ||
+      (s7A.status === 'rejected' && s7B.status === 'fulfilled');
+    const [s7PayCount, s7EscrowCount, s7W1, s7W2] = await Promise.all([
+      prisma.exchangePayment.count({ where: { tradeId: s7.trade.id } }),
+      prisma.exchangeEscrow.count({ where: { tradeId: s7.trade.id } }),
+      prisma.wallet.findUnique({ where: { userId: s7.uid } }),
+      prisma.walletV2.findUnique({ where: { userId: s7.uid } }),
+    ]);
+    assert(
+      s7ExactOne &&
+        s7PayCount === 1 &&
+        s7EscrowCount === 1 &&
+        s7W1?.balanceUsd === 5000 - s7.trade.buyerTotalPayableCents &&
+        s7W2?.availableCents === 5000 - s7.trade.buyerTotalPayableCents,
+      '8.7 Concurrent payment attempts: exactly 1 succeeds with 1 debit, 1 payment, and 1 escrow'
+    );
+
+    // Scenario 8: Transaction failure mid-payment rolls back wallet, ledger, payment, and trade status cleanly
+    const s8 = await setupScenarioBuyerAndTrade('09', {
+      legacy: { balanceUsd: 5000 },
+      v2: { availableCents: 5000 },
+    });
+    await prisma.$executeRawUnsafe(
+      `CREATE TRIGGER tmp_fail_escrow_insert BEFORE INSERT ON exchange_escrow
+       WHEN NEW.trade_id = '${s8.trade.id.replace(/'/g, "''")}'
+       BEGIN
+         SELECT RAISE(ABORT, 'SIMULATED_MID_TX_ESCROW_FAILURE');
+       END;`
+    );
+    let s8Failed = false;
+    try {
+      await payTradeWithWallet(s8.trade.id, s8.uid);
+    } catch {
+      s8Failed = true;
+    } finally {
+      await prisma.$executeRawUnsafe(`DROP TRIGGER IF EXISTS tmp_fail_escrow_insert;`);
+    }
+    const [s8W1, s8W2, s8Trade, s8PayCount, s8EscrowCount] = await Promise.all([
+      prisma.wallet.findUnique({ where: { userId: s8.uid } }),
+      prisma.walletV2.findUnique({ where: { userId: s8.uid } }),
+      prisma.exchangeTrade.findUnique({ where: { id: s8.trade.id } }),
+      prisma.exchangePayment.count({ where: { tradeId: s8.trade.id } }),
+      prisma.exchangeEscrow.count({ where: { tradeId: s8.trade.id } }),
+    ]);
+    assert(
+      s8Failed &&
+        s8W1?.balanceUsd === 5000 &&
+        s8W1?.reservedBalance === 0 &&
+        s8W2?.availableCents === 5000 &&
+        s8W2?.reservedCents === 0 &&
+        s8Trade?.status === 'AWAITING_PAYMENT' &&
+        s8PayCount === 0 &&
+        s8EscrowCount === 0,
+      '8.8 Mid-transaction failure rolls back wallet debits, payment record, and trade status completely'
+    );
+
     console.log('\n===============================================================');
     console.log(`PHASE 5 TEST RESULTS: ${passed} PASSED, ${failed} FAILED`);
     console.log('===============================================================\n');

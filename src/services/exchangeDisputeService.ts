@@ -24,6 +24,7 @@ import {
 } from '@prisma/client';
 import { TradeValidationError } from './exchangeTradeService';
 import { logExchangeAudit } from './exchangeConfigService';
+import { releaseBuyerWalletEscrowReservation } from './exchangePaymentService';
 import { archiveExchangeDiscordRoom, getPublicWebUrl, buildTradeDisputeEmbed } from './exchangeDiscordService';
 import { approveAndSettleExchangeTrade, generateNextSettlementCode } from './exchangeSettlementService';
 import { getGlobalDiscordClient } from './orderDiscordService';
@@ -445,24 +446,12 @@ export async function resolveExchangeDispute(params: ResolveExchangeDisputeParam
     const updatedDispute = await prisma.$transaction(async (tx) => {
       // 1. Credit Buyer Central Wallet
       if (escrow.fundingSource === 'WALLET') {
-        await tx.wallet.update({
-          where: { userId: trade.buyerUserId },
-          data: {
-            balanceUsd: { increment: refundAmountCents },
-            reservedBalance: { decrement: refundAmountCents },
-          },
+        await releaseBuyerWalletEscrowReservation(tx, {
+          tradeId: trade.id,
+          buyerUserId: trade.buyerUserId,
+          decrementCents: refundAmountCents,
+          refundCents: refundAmountCents,
         });
-
-        const w2 = await tx.walletV2.findUnique({ where: { userId: trade.buyerUserId } });
-        if (w2) {
-          await tx.walletV2.update({
-            where: { userId: trade.buyerUserId },
-            data: {
-              availableCents: { increment: refundAmountCents },
-              reservedCents: { decrement: refundAmountCents },
-            },
-          });
-        }
       } else {
         await tx.wallet.upsert({
           where: { userId: trade.buyerUserId },
@@ -648,24 +637,12 @@ export async function resolveExchangeDispute(params: ResolveExchangeDisputeParam
     const updatedDispute = await prisma.$transaction(async (tx) => {
       // 1. Buyer Refund Portion
       if (escrow.fundingSource === 'WALLET') {
-        await tx.wallet.update({
-          where: { userId: trade.buyerUserId },
-          data: {
-            balanceUsd: { increment: buyerRefundCents },
-            reservedBalance: { decrement: escrow.reservedAmountCents },
-          },
+        await releaseBuyerWalletEscrowReservation(tx, {
+          tradeId: trade.id,
+          buyerUserId: trade.buyerUserId,
+          decrementCents: escrow.reservedAmountCents,
+          refundCents: buyerRefundCents,
         });
-
-        const w2 = await tx.walletV2.findUnique({ where: { userId: trade.buyerUserId } });
-        if (w2) {
-          await tx.walletV2.update({
-            where: { userId: trade.buyerUserId },
-            data: {
-              availableCents: { increment: buyerRefundCents },
-              reservedCents: { decrement: escrow.reservedAmountCents },
-            },
-          });
-        }
       } else {
         if (buyerRefundCents > 0) {
           await tx.wallet.upsert({

@@ -29,6 +29,7 @@ import {
 } from '@prisma/client';
 import { TradeValidationError } from './exchangeTradeService';
 import { logExchangeAudit } from './exchangeConfigService';
+import { releaseBuyerWalletEscrowReservation } from './exchangePaymentService';
 import { archiveExchangeDiscordRoom, getPublicWebUrl } from './exchangeDiscordService';
 import { getGlobalDiscordClient } from './orderDiscordService';
 import { getSystemSetting } from './systemSettingService';
@@ -711,25 +712,12 @@ export async function approveAndSettleExchangeTrade(params: ApproveAndSettlePara
 
     // 4a. Buyer Escrow Release: decrement buyer's reserved balance if fundingSource was WALLET
     if (escrow.fundingSource === 'WALLET') {
-      const buyerWallet = await tx.wallet.findUnique({ where: { userId: trade.buyerUserId } });
-      if (buyerWallet) {
-        await tx.wallet.update({
-          where: { userId: trade.buyerUserId },
-          data: {
-            reservedBalance: { decrement: escrow.reservedAmountCents },
-          },
-        });
-      }
-
-      const buyerWalletV2 = await tx.walletV2.findUnique({ where: { userId: trade.buyerUserId } });
-      if (buyerWalletV2) {
-        await tx.walletV2.update({
-          where: { userId: trade.buyerUserId },
-          data: {
-            reservedCents: { decrement: escrow.reservedAmountCents },
-          },
-        });
-      }
+      await releaseBuyerWalletEscrowReservation(tx, {
+        tradeId: trade.id,
+        buyerUserId: trade.buyerUserId,
+        decrementCents: escrow.reservedAmountCents,
+        refundCents: 0,
+      });
     }
 
     // Record immutable ledger entry for Buyer's escrow deduction
