@@ -383,14 +383,15 @@ async function runDiscordOrderSuite() {
 
     // ─── TEST 7: Order card contents match database state ──────────────────
     const cardEmbed = buildOrderEmbed(updatedOrder1, [], []);
-    const titleMatch = cardEmbed.data.title?.includes(`Order #${testOrder1.id}`);
+    const titleMatch = cardEmbed.data.title?.includes('World of Warcraft Midnight');
+    const footerMatch = cardEmbed.data.footer?.text?.includes(`Order #${testOrder1.id}`);
     const gameMatch = cardEmbed.data.description?.includes('World of Warcraft Midnight');
     const noFinancialLeak =
       !JSON.stringify(cardEmbed.data).includes('10000') &&
       !JSON.stringify(cardEmbed.data).includes('grossAmountMinor');
 
     assert(
-      titleMatch && gameMatch && noFinancialLeak,
+      titleMatch && footerMatch && gameMatch && noFinancialLeak,
       '7. Order card contents match database state and exclude financial secrets'
     );
 
