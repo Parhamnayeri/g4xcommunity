@@ -1466,6 +1466,21 @@ export async function cancelExchangeTradeWithEscrowCheck(params: {
       async (tx) => {
         const txRef = `TX_EXCHANGE_ESCROW_REFUND_${Date.now()}_${Math.random().toString(36).substring(2, 7).toUpperCase()}`;
 
+        // 0. Atomic Escrow CAS Guard: ensure RESERVED -> REFUNDED executes at most once
+        const escrowCas = await tx.exchangeEscrow.updateMany({
+          where: { id: escrow.id, status: 'RESERVED' },
+          data: {
+            status: 'REFUNDED',
+            refundedAt: new Date(),
+            refundedAmountCents: refundAmountCents,
+            resolutionLedgerId: txRef,
+            resolutionNote: reason?.trim() || 'Trade cancelled by administration; funds refunded.',
+          },
+        });
+        if (escrowCas.count === 0) {
+          throw new TradeValidationError('Escrow has already been released or refunded.', 409);
+        }
+
         // 1. Refund Central Wallet
         if (escrow.fundingSource === 'WALLET') {
           await releaseBuyerWalletEscrowReservation(tx, {
@@ -1511,18 +1526,6 @@ export async function cancelExchangeTradeWithEscrowCheck(params: {
             entryType: 'refund',
             status: 'posted',
             createdBy: actorUserId,
-          },
-        });
-
-        // 3. Mark Escrow REFUNDED
-        await tx.exchangeEscrow.update({
-          where: { id: escrow.id },
-          data: {
-            status: 'REFUNDED',
-            refundedAt: new Date(),
-            refundedAmountCents: refundAmountCents,
-            resolutionLedgerId: txRef,
-            resolutionNote: reason?.trim() || 'Trade cancelled by administration; funds refunded.',
           },
         });
 

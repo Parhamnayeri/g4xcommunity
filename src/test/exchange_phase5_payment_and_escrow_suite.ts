@@ -32,6 +32,16 @@ import {
   TradeValidationError,
 } from '../services/exchangeTradeService';
 import {
+  submitExchangeProof,
+  confirmExchangeDeliveryByBuyer,
+  approveAndSettleExchangeTrade,
+} from '../services/exchangeSettlementService';
+import {
+  openExchangeDispute,
+  resolveExchangeDispute,
+} from '../services/exchangeDisputeService';
+import { payOrderFromWallet } from '../services/orderLifecycleService';
+import {
   ensureExchangeDefaults,
 } from '../services/exchangeConfigService';
 
@@ -886,6 +896,238 @@ async function runSuite() {
         s8PayCount === 0 &&
         s8EscrowCount === 0,
       '8.8 Mid-transaction failure rolls back wallet debits, payment record, and trade status completely'
+    );
+
+    // 8.9 Settlement on WalletV2-only debited trade (legacyWalletDebited = false): clears WalletV2.reservedCents without underflowing or touching legacy Wallet
+    const s9 = await setupScenarioBuyerAndTrade(
+      '09_settle',
+      {
+        legacy: { balanceUsd: 50, reservedBalance: 0 },
+        v2: { availableCents: 5000 },
+      },
+      '1000000'
+    );
+    await payTradeWithWallet(s9.trade.id, s9.uid);
+    const s9SellerBefore = await prisma.wallet.findUnique({ where: { userId: SELLER_ID } });
+    await submitExchangeProof({
+      tradeId: s9.trade.id,
+      submittedByUserId: SELLER_ID,
+      submittedByDiscordId: SELLER_ID,
+      submitterRole: 'SELLER',
+      proofType: 'DELIVERY_PROOF',
+      fileUrl: 'https://cdn.g4x.gg/proofs/fixd_s9.png',
+    });
+    await confirmExchangeDeliveryByBuyer({
+      tradeId: s9.trade.id,
+      buyerUserId: s9.uid,
+      buyerDiscordId: s9.uid,
+    });
+    const s9Settled = await approveAndSettleExchangeTrade({
+      tradeId: s9.trade.id,
+      adminUserId: ADMIN_ID,
+      adminDiscordId: ADMIN_ID,
+    });
+    const [s9W1, s9W2, s9SellerAfter] = await Promise.all([
+      prisma.wallet.findUnique({ where: { userId: s9.uid } }),
+      prisma.walletV2.findUnique({ where: { userId: s9.uid } }),
+      prisma.wallet.findUnique({ where: { userId: SELLER_ID } }),
+    ]);
+    assert(
+      s9Settled.trade.status === 'COMPLETED' &&
+        s9W2?.availableCents === 5000 - s9.trade.buyerTotalPayableCents &&
+        s9W2?.reservedCents === 0 &&
+        s9W1?.balanceUsd === 50 &&
+        s9W1?.reservedBalance === 0 &&
+        s9SellerAfter?.balanceUsd === (s9SellerBefore?.balanceUsd || 0) + s9.trade.netSellerCents,
+      '8.9 Settlement on WalletV2-only debited trade clears WalletV2 reservation, keeps lower legacy Wallet untouched, and credits seller'
+    );
+
+    // 8.10 Dispute FULL_REFUND_TO_BUYER & PARTIAL_REFUND on WalletV2-only debited trades NEVER credit legacy Wallet
+    const s10Full = await setupScenarioBuyerAndTrade(
+      '10_dfull',
+      {
+        legacy: { balanceUsd: 50, reservedBalance: 0 },
+        v2: { availableCents: 5000 },
+      },
+      '1000000'
+    );
+    await payTradeWithWallet(s10Full.trade.id, s10Full.uid);
+    const s10FullDispute = await openExchangeDispute({
+      tradeId: s10Full.trade.id,
+      openedByUserId: s10Full.uid,
+      openedByDiscordId: s10Full.uid,
+      openedByRole: 'BUYER',
+      category: 'BUYER_NOT_RECEIVED',
+      description: 'Lifecycle dispute full refund test',
+    });
+    await resolveExchangeDispute({
+      disputeId: s10FullDispute.id,
+      adminUserId: ADMIN_ID,
+      adminDiscordId: ADMIN_ID,
+      outcome: 'FULL_REFUND_TO_BUYER',
+      note: 'Verify legacy wallet is not credited when legacyWalletDebited is false',
+    });
+    const [s10FullW1, s10FullW2] = await Promise.all([
+      prisma.wallet.findUnique({ where: { userId: s10Full.uid } }),
+      prisma.walletV2.findUnique({ where: { userId: s10Full.uid } }),
+    ]);
+    assert(
+      s10FullW2?.availableCents === 5000 &&
+        s10FullW2?.reservedCents === 0 &&
+        s10FullW1?.balanceUsd === 50 &&
+        s10FullW1?.reservedBalance === 0,
+      '8.10a Dispute FULL_REFUND_TO_BUYER refunds WalletV2 cleanly without crediting non-debited legacy Wallet'
+    );
+
+    const s10Part = await setupScenarioBuyerAndTrade(
+      '10_dpart',
+      {
+        legacy: { balanceUsd: 50, reservedBalance: 0 },
+        v2: { availableCents: 5000 },
+      },
+      '1000000'
+    );
+    await payTradeWithWallet(s10Part.trade.id, s10Part.uid);
+    const s10PartDispute = await openExchangeDispute({
+      tradeId: s10Part.trade.id,
+      openedByUserId: s10Part.uid,
+      openedByDiscordId: s10Part.uid,
+      openedByRole: 'BUYER',
+      category: 'PARTIAL_DELIVERY',
+      description: 'Lifecycle dispute partial split test',
+    });
+    const splitBuyerCents = 400;
+    const splitSellerCents = s10Part.trade.buyerTotalPayableCents - splitBuyerCents;
+    await resolveExchangeDispute({
+      disputeId: s10PartDispute.id,
+      adminUserId: ADMIN_ID,
+      adminDiscordId: ADMIN_ID,
+      outcome: 'PARTIAL_REFUND',
+      buyerRefundCents: splitBuyerCents,
+      sellerPayoutCents: splitSellerCents,
+      note: 'Verify partial split does not credit non-debited legacy Wallet',
+    });
+    const [s10PartW1, s10PartW2] = await Promise.all([
+      prisma.wallet.findUnique({ where: { userId: s10Part.uid } }),
+      prisma.walletV2.findUnique({ where: { userId: s10Part.uid } }),
+    ]);
+    assert(
+      s10PartW2?.availableCents === 5000 - s10Part.trade.buyerTotalPayableCents + splitBuyerCents &&
+        s10PartW2?.reservedCents === 0 &&
+        s10PartW1?.balanceUsd === 50 &&
+        s10PartW1?.reservedBalance === 0,
+      '8.10b Dispute PARTIAL_REFUND credits only WalletV2 proportional refund without crediting non-debited legacy Wallet'
+    );
+
+    // 8.11 Historical pre-PR #19 trade (event metadata lacks legacyWalletDebited flag): releases BOTH Wallet & WalletV2 cleanly
+    const s11Hist = await setupScenarioBuyerAndTrade(
+      '11_hist',
+      {
+        legacy: { balanceUsd: 5000 },
+        v2: { availableCents: 5000 },
+      },
+      '1000000'
+    );
+    await payTradeWithWallet(s11Hist.trade.id, s11Hist.uid);
+    const histEvent = await prisma.exchangeTradeEvent.findFirst({
+      where: { tradeId: s11Hist.trade.id, eventType: 'STATUS_CHANGED', toStatus: 'PAYMENT_CONFIRMED' },
+    });
+    const parsedHistMeta = JSON.parse(histEvent!.metadataJson!);
+    delete parsedHistMeta.legacyWalletDebited;
+    await prisma.exchangeTradeEvent.update({
+      where: { id: histEvent!.id },
+      data: { metadataJson: JSON.stringify(parsedHistMeta) },
+    });
+    await cancelExchangeTradeWithEscrowCheck({
+      tradeId: s11Hist.trade.id,
+      actorUserId: ADMIN_ID,
+      actorRoles: ['admin'],
+      reason: 'Historical pre-PR19 refund test',
+    });
+    const [s11W1, s11W2] = await Promise.all([
+      prisma.wallet.findUnique({ where: { userId: s11Hist.uid } }),
+      prisma.walletV2.findUnique({ where: { userId: s11Hist.uid } }),
+    ]);
+    assert(
+      s11W1?.balanceUsd === 5000 &&
+        s11W1?.reservedBalance === 0 &&
+        s11W2?.availableCents === 5000 &&
+        s11W2?.reservedCents === 0,
+      '8.11 Historical trade without legacyWalletDebited flag refunds both legacy Wallet and WalletV2 cleanly'
+    );
+
+    // 8.12 Remaining legacy Wallet balance cannot duplicate purchasing power after WalletV2-only debit
+    const s12 = await setupScenarioBuyerAndTrade(
+      '12_pwr',
+      {
+        legacy: { balanceUsd: 1500, reservedBalance: 0 },
+        v2: { availableCents: 2500 },
+      },
+      '1000000'
+    );
+    // Trade costs ~$20.50 -> WalletV2 drops to ~$4.50 while legacy Wallet remains $15.00
+    await payTradeWithWallet(s12.trade.id, s12.uid);
+    const s12Second = await setupScenarioBuyerAndTrade('12_pwr2', { legacy: null, v2: null }, '1000000');
+    await prisma.exchangeTrade.update({ where: { id: s12Second.trade.id }, data: { buyerUserId: s12.uid, buyerDiscordId: s12.uid } });
+    // Second trade costs ~$20.50 (or set minTrade $10): remaining WalletV2 (~$4.50) cannot fund another trade OR order even if legacy=$15 > $5
+    let s12DoubleSpendBlocked = false;
+    try {
+      await payTradeWithWallet(s12Second.trade.id, s12.uid);
+    } catch (err: any) {
+      s12DoubleSpendBlocked = String(err?.message || '').includes('INSUFFICIENT_FUNDS');
+    }
+    const orderService = await prisma.gameService.findFirst({ where: { isActive: true } });
+    let s12OrderDoubleSpendBlocked = false;
+    if (orderService) {
+      const testOrder = await prisma.order.create({
+        data: {
+          orderRef: `ORD-FIXD-${Date.now()}`,
+          gameSlug: orderService.gameSlug,
+          serviceId: orderService.id,
+          creatorId: s12.uid,
+          creatorType: 'advertiser',
+          orderType: 'group',
+          orderMode: 'non_pilot',
+          currency: 'USD',
+          grossAmountMinor: 800, // $8.00 (> remaining WalletV2 ~$4.50, < legacy Wallet $15.00)
+          boosterPoolMinor: 640,
+          status: 'payment_pending',
+          paymentStatus: 'pending',
+        },
+      });
+      try {
+        await payOrderFromWallet(testOrder.id, s12.uid);
+      } catch (err: any) {
+        s12OrderDoubleSpendBlocked = String(err?.message || '').includes('INSUFFICIENT_FUNDS');
+      }
+    } else {
+      s12OrderDoubleSpendBlocked = true;
+    }
+    assert(
+      s12DoubleSpendBlocked && s12OrderDoubleSpendBlocked,
+      '8.12 Remaining lower legacy Wallet balance cannot duplicate purchasing power in Exchange or Order wallet payments'
+    );
+
+    // 8.13 Concurrent adminCancelAndRefundTrade executes atomic escrow refund at most once
+    const s13 = await setupScenarioBuyerAndTrade('13_conc_cancel', {
+      legacy: { balanceUsd: 5000 },
+      v2: { availableCents: 5000 },
+    });
+    await payTradeWithWallet(s13.trade.id, s13.uid);
+    const [s13C1, s13C2] = await Promise.allSettled([
+      cancelExchangeTradeWithEscrowCheck({ tradeId: s13.trade.id, actorUserId: ADMIN_ID, actorRoles: ['admin'], reason: 'Cancel race 1' }),
+      cancelExchangeTradeWithEscrowCheck({ tradeId: s13.trade.id, actorUserId: ADMIN_ID, actorRoles: ['admin'], reason: 'Cancel race 2' }),
+    ]);
+    const s13ExactOne =
+      (s13C1.status === 'fulfilled' && s13C2.status === 'rejected') ||
+      (s13C1.status === 'rejected' && s13C2.status === 'fulfilled');
+    const [s13W1, s13W2] = await Promise.all([
+      prisma.wallet.findUnique({ where: { userId: s13.uid } }),
+      prisma.walletV2.findUnique({ where: { userId: s13.uid } }),
+    ]);
+    assert(
+      s13ExactOne && s13W1?.balanceUsd === 5000 && s13W2?.availableCents === 5000,
+      '8.13 Concurrent adminCancelAndRefundTrade releases escrow exactly once with zero double refund'
     );
 
     console.log('\n===============================================================');
