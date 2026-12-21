@@ -691,6 +691,7 @@ export const DashboardPage: React.FC = () => {
 
       {rewardsOpen && (
         <RewardsModal
+          key={currentUserId || 'guest'}
           advertiserRank={overview?.profile?.advertiserRank ?? user?.advertiserRank}
           onClose={() => setRewardsOpen(false)}
         />
@@ -698,6 +699,7 @@ export const DashboardPage: React.FC = () => {
 
       {withdrawOpen && (
         <QuickWithdrawModal
+          key={currentUserId || 'guest'}
           onClose={() => setWithdrawOpen(false)}
           onSuccess={(message) => {
             showNotification(message);

@@ -286,6 +286,7 @@ export const WalletPage: React.FC = () => {
         {/* SECTION 2: Deposit Center (or Booster Deposit Lock Notice) */}
         {canDeposit ? (
           <DepositWizard
+            key={currentUserId || 'anon'}
             userId={currentUserId}
             bankDetails={safeBankDetails}
             ratesAndPolicies={safeRatesAndPolicies}
@@ -354,6 +355,7 @@ export const WalletPage: React.FC = () => {
 
         {/* SECTION 3: Consolidated Transaction History (Deposits, Withdrawals, Ledger) */}
         <TransactionHistorySection
+          key={`history-${currentUserId || 'anon'}`}
           refreshTrigger={refreshTrigger}
           userId={currentUserId}
           canDeposit={canDeposit}
@@ -364,6 +366,7 @@ export const WalletPage: React.FC = () => {
         <NeedHelpBanner />
 
         <WithdrawModal
+          key={`withdraw-${currentUserId || 'anon'}`}
           isOpen={showWithdrawModal}
           onClose={() => setShowWithdrawModal(false)}
           availableUsd={data.wallet.availableUsd}

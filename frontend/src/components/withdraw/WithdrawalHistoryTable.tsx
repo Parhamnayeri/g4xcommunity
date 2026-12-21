@@ -1,18 +1,46 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { Card } from '../ui/Card';
+import { useAuth } from '../../hooks/useAuth';
 import { WithdrawalHistoryItem } from '../../types/withdraw';
 import { fetchWithdrawalHistory, cancelWithdrawalRequest } from '../../services/withdraw';
+import {
+  IdentityRequestTracker,
+  createIdentityScoped,
+  readIdentityScoped,
+  IdentityScopedValue,
+} from '../../utils/userStateGuard';
 
 interface WithdrawalHistoryTableProps {
   lastUpdated?: number;
   onBalanceSync?: () => void;
 }
 
+interface ScopedWithdrawalHistoryState {
+  withdrawals: WithdrawalHistoryItem[];
+  page: number;
+  totalPages: number;
+  totalCount: number;
+}
+
+const EMPTY_HISTORY: ScopedWithdrawalHistoryState = {
+  withdrawals: [],
+  page: 1,
+  totalPages: 1,
+  totalCount: 0,
+};
+
 export const WithdrawalHistoryTable: React.FC<WithdrawalHistoryTableProps> = ({ lastUpdated, onBalanceSync }) => {
-  const [withdrawals, setWithdrawals] = useState<WithdrawalHistoryItem[]>([]);
-  const [page, setPage] = useState<number>(1);
-  const [totalPages, setTotalPages] = useState<number>(1);
-  const [totalCount, setTotalCount] = useState<number>(0);
+  const { user, status } = useAuth();
+  const currentUserId = status === 'authenticated' ? user?.discordId ?? null : null;
+
+  const trackerRef = useRef(new IdentityRequestTracker());
+  if (trackerRef.current.getActiveUser() !== currentUserId) {
+    trackerRef.current.setActiveUser(currentUserId);
+  }
+
+  const [scopedHistory, setScopedHistory] = useState<IdentityScopedValue<ScopedWithdrawalHistoryState>>(() =>
+    createIdentityScoped(null, EMPTY_HISTORY)
+  );
   const [statusFilter, setStatusFilter] = useState<string>('ALL');
   const [methodFilter, setMethodFilter] = useState<string>('ALL');
   const [loading, setLoading] = useState<boolean>(true);
@@ -20,60 +48,113 @@ export const WithdrawalHistoryTable: React.FC<WithdrawalHistoryTableProps> = ({ 
   const [error, setError] = useState<string | null>(null);
   const [actionSuccess, setActionSuccess] = useState<string | null>(null);
 
-  const loadData = async (targetPage: number) => {
-    setLoading(true);
-    setError(null);
-    try {
-      const res = await fetchWithdrawalHistory({
-        page: targetPage,
-        limit: 10,
-        status: statusFilter,
-        payoutMethod: methodFilter,
-      });
-
-      if (res.success) {
-        setWithdrawals(res.withdrawals || []);
-        const pag = res.pagination || { page: 1, limit: 10, total: 0, totalPages: 1 };
-        setPage(pag.page ?? 1);
-        setTotalPages(pag.totalPages ?? 1);
-        setTotalCount(pag.total ?? 0);
-      } else {
-        setError(res.error || 'Failed to retrieve withdrawal history.');
-      }
-    } catch (err: any) {
-      setError(err.message || 'Error occurred while loading withdrawal history.');
-    } finally {
-      setLoading(false);
-    }
+  const history = readIdentityScoped(scopedHistory, currentUserId, EMPTY_HISTORY);
+  const { withdrawals, page, totalPages, totalCount } = history;
+  const setPage = (nextPage: number) => {
+    setScopedHistory((prev) => {
+      const cur = readIdentityScoped(prev, currentUserId, EMPTY_HISTORY);
+      return createIdentityScoped(currentUserId, { ...cur, page: nextPage });
+    });
   };
 
+  const loadData = useCallback(
+    async (targetPage: number) => {
+      if (!currentUserId) {
+        setScopedHistory(createIdentityScoped(null, EMPTY_HISTORY));
+        setLoading(false);
+        return;
+      }
+      const req = trackerRef.current.begin('withdrawal-history', currentUserId);
+      setLoading(true);
+      setError(null);
+      try {
+        const res = await fetchWithdrawalHistory(
+          {
+            page: targetPage,
+            limit: 10,
+            status: statusFilter,
+            payoutMethod: methodFilter,
+          },
+          { signal: req.signal }
+        );
+        if (!trackerRef.current.isCurrent('withdrawal-history', req.generation, req.expectedUserId)) {
+          return;
+        }
+
+        if (res.success) {
+          const pag = res.pagination || { page: 1, limit: 10, total: 0, totalPages: 1 };
+          setScopedHistory(
+            createIdentityScoped(req.expectedUserId, {
+              withdrawals: res.withdrawals || [],
+              page: pag.page ?? 1,
+              totalPages: pag.totalPages ?? 1,
+              totalCount: pag.total ?? 0,
+            })
+          );
+        } else {
+          setError(res.error || 'Failed to retrieve withdrawal history.');
+        }
+      } catch (err: any) {
+        if (
+          err?.name === 'AbortError' ||
+          !trackerRef.current.isCurrent('withdrawal-history', req.generation, req.expectedUserId)
+        ) {
+          return;
+        }
+        setError(err?.message || 'Error occurred while loading withdrawal history.');
+      } finally {
+        if (trackerRef.current.isCurrent('withdrawal-history', req.generation, req.expectedUserId)) {
+          setLoading(false);
+        }
+      }
+    },
+    [currentUserId, statusFilter, methodFilter]
+  );
+
   useEffect(() => {
-    loadData(1);
-  }, [statusFilter, methodFilter, lastUpdated]);
+    trackerRef.current.setActiveUser(currentUserId);
+    setCancellingId(null);
+    setError(null);
+    setActionSuccess(null);
+    void loadData(1);
+    return () => {
+      trackerRef.current.invalidateAll();
+    };
+  }, [currentUserId, statusFilter, methodFilter, lastUpdated, loadData]);
 
   const handleCancelRequest = async (item: WithdrawalHistoryItem) => {
+    if (!currentUserId || cancellingId !== null) return;
     const confirmCancel = window.confirm(
       `Cancel withdrawal #${item.id} (${item.withdrawalRef})? The reserved amount of $${item.requestedUsd} will be released back to your available balance.`
     );
     if (!confirmCancel) return;
 
+    const req = trackerRef.current.begin('withdrawal-cancel', currentUserId);
     setCancellingId(item.id);
     setError(null);
     setActionSuccess(null);
 
     try {
       const res = await cancelWithdrawalRequest(item.id, 'Cancelled by user from portal');
+      if (!trackerRef.current.isCurrent('withdrawal-cancel', req.generation, req.expectedUserId)) {
+        return;
+      }
       if (res.success) {
         setActionSuccess(`Withdrawal #${item.id} was successfully cancelled. Reserved funds returned to Available balance.`);
-        loadData(page);
+        void loadData(page);
         if (onBalanceSync) onBalanceSync();
       } else {
         setError(res.error || 'Failed to cancel withdrawal request.');
       }
     } catch (err: any) {
-      setError(err.message || 'Unable to cancel withdrawal request.');
+      if (!trackerRef.current.isCurrent('withdrawal-cancel', req.generation, req.expectedUserId)) {
+        return;
+      }
+      setError(err?.message || 'Unable to cancel withdrawal request.');
     } finally {
-      setCancellingId(null);
+      if (trackerRef.current.isCurrent('withdrawal-cancel', req.generation, req.expectedUserId)) {
+        setCancellingId(null);
+      }
     }
   };
 

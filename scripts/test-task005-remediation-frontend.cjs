@@ -109,6 +109,7 @@ walletService.uploadReceiptFile = (...args) => handlers.uploadReceiptFile(...arg
 walletService.submitIrtDepositRequest = (...args) => handlers.submitIrtDepositRequest(...args);
 walletService.createWalletCryptoDepositIntent = (...args) => handlers.createWalletCryptoDepositIntent(...args);
 walletService.cancelWalletDepositIntent = (...args) => handlers.cancelWalletDepositIntent(...args);
+walletService.submitWalletWithdrawal = (...args) => handlers.submitWalletWithdrawal(...args);
 
 dashboardService.fetchDashboardOverview = (...args) => handlers.fetchDashboardOverview(...args);
 dashboardService.fetchEarningsChart = (...args) => handlers.fetchEarningsChart(...args);
@@ -121,6 +122,8 @@ const { QuickWithdrawModal } = require('../frontend/src/components/dashboard/Qui
 const { DashboardPage } = require('../frontend/src/pages/DashboardPage');
 const { TransactionHistorySection } = require('../frontend/src/components/wallet/redesign/TransactionHistorySection');
 const { DepositWizard } = require('../frontend/src/components/wallet/redesign/DepositWizard');
+const { WithdrawModal } = require('../frontend/src/components/wallet/WithdrawModal');
+const { WithdrawalHistoryTable } = require('../frontend/src/components/withdraw/WithdrawalHistoryTable');
 const { RulesPage } = require('../frontend/src/pages/RulesPage');
 const { WalletPage } = require('../frontend/src/pages/WalletPage');
 
@@ -937,7 +940,317 @@ async function runTests() {
   await act(async () => { renderer.unmount(); });
   console.log('   ✓ WalletPage & end-to-end DepositWizard flows passed');
 
-  console.log('\n✅ ALL TASK-005.1 FRONTEND REMEDIATION TESTS PASSED!\n');
+  // ── 7. TASK-005.2: QuickWithdrawModal Fail-Closed Wallet Check & Quote Safety ──
+  console.log('7. QuickWithdrawModal: fail-closed when wallet check fails, Retry recovery, eligible balance limit, quote safety...');
+  mockAuthState = {
+    user: { discordId: 'qw_user_A', username: 'QwA', displayName: 'QW User A', roles: ['booster'] },
+    status: 'authenticated',
+    hasRole: (r) => r === 'booster',
+    logout: async () => {},
+    loginUrl: '/auth/discord',
+  };
+  let qwFailWallet = true;
+  let qwQuoteCalls = 0;
+  handlers.fetchWithdrawalOverview = async () => ({
+    ...makeWithdrawalOverview({ availableCents: 6000, cryptoAddress: '0x1111111111111111111111111111111111111111' }),
+    wallet: {
+      ...makeWithdrawalOverview({ availableCents: 6000 }).wallet,
+      availableCents: 6000,
+      availableUsd: '60.00',
+      eligibleWithdrawalCents: 3000,
+      eligibleWithdrawalUsd: '30.00',
+    },
+  });
+  handlers.fetchWalletOverview = async () => {
+    if (qwFailWallet) {
+      throw new Error('Wallet service unavailable');
+    }
+    return { success: true, wallet: { availableCents: 6000, availableUsd: '$60.00', isFrozen: false, frozenUsd: '0.00' } };
+  };
+  handlers.requestWithdrawalQuote = async (payload) => {
+    qwQuoteCalls++;
+    return {
+      success: true,
+      quote: {
+        id: 801,
+        withdrawalRef: 'WTH-801',
+        payoutMethod: payload.payoutMethod,
+        requestedUsdCents: payload.requestedUsdCents,
+        requestedUsd: (payload.requestedUsdCents / 100).toFixed(2),
+        fixedFeeUsdCents: 30,
+        fixedFeeUsd: '0.30',
+        netUsdCents: payload.requestedUsdCents - 30,
+        netUsd: ((payload.requestedUsdCents - 30) / 100).toFixed(2),
+        quoteRate: null,
+        effectiveRate: null,
+        rateDiscount: null,
+        quotedNetPayoutAmount: ((payload.requestedUsdCents - 30) / 100).toFixed(2),
+        quotedCurrency: 'USDT',
+        destinationAddress: payload.destinationAddress,
+        maskedDestinationAddress: '0x1111...1111',
+        quoteExpiresAt: new Date(Date.now() + 60_000).toISOString(),
+        status: 'QUOTED',
+        simplifiedStatus: { label: 'Quoted', colorClass: 'warn', rawStatus: 'QUOTED' },
+      },
+    };
+  };
+
+  await act(async () => {
+    renderer = create(
+      React.createElement(MemoryRouter, null, React.createElement(QuickWithdrawModal, { onClose: () => {}, onSuccess: () => {} }))
+    );
+  });
+  await flushMicrotasks();
+  const qwFailText = collectText(renderer.toJSON());
+  assert(qwFailText.includes('Wallet service unavailable') && qwFailText.includes('Retry'), 'Must fail closed with Retry when fetchWalletOverview fails');
+  assert(!findButtonByText(renderer.root, 'Get Official Quote'), 'Quote submission form must stay blocked while wallet verification fails');
+
+  // Recover on Retry -> eligibleWithdrawalCents (3000) governs 100% preset & blocks 40.00 USD
+  qwFailWallet = false;
+  await act(async () => {
+    await findButtonByText(renderer.root, 'Retry').props.onClick();
+  });
+  await flushMicrotasks();
+  await act(async () => {
+    findButtonByText(renderer.root, '100%').props.onClick();
+  });
+  assert.equal(
+    renderer.root.findAll((n) => n.type === 'input').find((i) => i.props.type === 'number').props.value,
+    '30.00',
+    '100% preset must respect eligibleWithdrawalCents ($30.00) when lower than availableCents ($60.00)'
+  );
+  await act(async () => {
+    renderer.root.findAll((n) => n.type === 'input').find((i) => i.props.type === 'number').props.onChange({ target: { value: '40.00' } });
+  });
+  await act(async () => {
+    await renderer.root.find((n) => n.type === 'form').props.onSubmit({ preventDefault: () => {} });
+  });
+  assert.equal(qwQuoteCalls, 0, 'Amount above eligibleWithdrawalCents must be blocked client-side before quote API');
+
+  // Account switch during pending confirm -> User A resolve & finally cannot touch User B
+  const qwConfirmADeferred = createDeferred();
+  const qwSuccessUserB = [];
+  handlers.confirmWithdrawalRequest = async () => qwConfirmADeferred.promise;
+  await act(async () => {
+    renderer.root.findAll((n) => n.type === 'input').find((i) => i.props.type === 'number').props.onChange({ target: { value: '20.00' } });
+  });
+  await act(async () => {
+    await renderer.root.find((n) => n.type === 'form').props.onSubmit({ preventDefault: () => {} });
+  });
+  assert(collectText(renderer.toJSON()).includes('Authoritative Quote Ready'));
+  await act(async () => {
+    void findButtonByText(renderer.root, 'Confirm Withdrawal').props.onClick();
+  });
+  mockAuthState = {
+    user: { discordId: 'qw_user_B', username: 'QwB', displayName: 'QW User B', roles: ['booster'] },
+    status: 'authenticated',
+    hasRole: (r) => r === 'booster',
+    logout: async () => {},
+    loginUrl: '/auth/discord',
+  };
+  await act(async () => {
+    renderer.update(
+      React.createElement(MemoryRouter, null, React.createElement(QuickWithdrawModal, { onClose: () => {}, onSuccess: (m) => qwSuccessUserB.push(m) }))
+    );
+  });
+  assert(!collectText(renderer.toJSON()).includes('WTH-801'), 'User A quote must disappear immediately on switch to User B');
+  await act(async () => {
+    qwConfirmADeferred.resolve({ success: true, request: { id: 801, withdrawalRef: 'WTH-801', requestedUsd: '20.00' } });
+  });
+  await flushMicrotasks();
+  assert.equal(qwSuccessUserB.length, 0, 'Late User A withdrawal confirm must NEVER trigger User B onSuccess');
+  await act(async () => { renderer.unmount(); });
+  console.log('   ✓ QuickWithdrawModal passed all fail-closed & quote isolation checks');
+
+  // ── 8. TASK-005.2: Cross-Component Deferred Isolation (WithdrawModal, WithdrawalHistoryTable, DepositWizard) ──
+  console.log('8. Cross-component deferred isolation (WithdrawModal, WithdrawalHistoryTable, DepositWizard)...');
+  const wmDeferredA = createDeferred();
+  let wmSuccessCalls = [];
+  let wmCloseCalls = 0;
+  mockAuthState = {
+    user: { discordId: 'wm_A', username: 'WmA', displayName: 'WM A', roles: ['booster'] },
+    status: 'authenticated',
+    hasRole: (r) => r === 'booster',
+    logout: async () => {},
+    loginUrl: '/auth/discord',
+  };
+  handlers.submitWalletWithdrawal = async () => wmDeferredA.promise;
+  await act(async () => {
+    renderer = create(
+      React.createElement(WithdrawModal, {
+        isOpen: true,
+        onClose: () => { wmCloseCalls++; },
+        availableUsd: '$100.00',
+        defaultPayoutAddress: '0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+        onSuccess: (msg) => wmSuccessCalls.push(msg),
+      })
+    );
+  });
+  await act(async () => {
+    renderer.root.find((n) => n.type === 'input' && n.props.type === 'number').props.onChange({ target: { value: '25' } });
+  });
+  await act(async () => {
+    void renderer.root.find((n) => n.type === 'form').props.onSubmit({ preventDefault: () => {} });
+  });
+  // Switch to User B while User A's withdrawal is in-flight
+  mockAuthState = {
+    user: { discordId: 'wm_B', username: 'WmB', displayName: 'WM B', roles: ['booster'] },
+    status: 'authenticated',
+    hasRole: (r) => r === 'booster',
+    logout: async () => {},
+    loginUrl: '/auth/discord',
+  };
+  await act(async () => {
+    renderer.update(
+      React.createElement(WithdrawModal, {
+        isOpen: true,
+        onClose: () => { wmCloseCalls++; },
+        availableUsd: '$50.00',
+        defaultPayoutAddress: '0xbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb',
+        onSuccess: (msg) => wmSuccessCalls.push(msg),
+      })
+    );
+  });
+  const wmDestB = renderer.root.findAll((n) => n.type === 'input' && n.props.type === 'text')[0].props.value;
+  assert.equal(wmDestB, '0xbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb', 'User A destination must never leak into User B modal');
+  await act(async () => {
+    wmDeferredA.reject(new Error('Stale User A error'));
+  });
+  await flushMicrotasks();
+  assert(!collectText(renderer.toJSON()).includes('Stale User A error'), 'User A stale error must NEVER appear on User B modal');
+  assert.equal(wmSuccessCalls.length, 0);
+  assert.equal(wmCloseCalls, 0);
+  await act(async () => { renderer.unmount(); });
+
+  // WithdrawalHistoryTable stale User A resolve/error after switch to User B
+  const whDeferredA = createDeferred();
+  const whDeferredB = createDeferred();
+  mockAuthState = {
+    user: { discordId: 'wh_A', username: 'WhA', displayName: 'WH A', roles: ['booster'] },
+    status: 'authenticated',
+    hasRole: (r) => r === 'booster',
+    logout: async () => {},
+    loginUrl: '/auth/discord',
+  };
+  let whFirstCall = true;
+  handlers.fetchWithdrawalHistory = async () => {
+    if (whFirstCall) {
+      whFirstCall = false;
+      return whDeferredA.promise;
+    }
+    return whDeferredB.promise;
+  };
+  await act(async () => {
+    renderer = create(React.createElement(WithdrawalHistoryTable, { lastUpdated: 1 }));
+  });
+  mockAuthState = {
+    user: { discordId: 'wh_B', username: 'WhB', displayName: 'WH B', roles: ['booster'] },
+    status: 'authenticated',
+    hasRole: (r) => r === 'booster',
+    logout: async () => {},
+    loginUrl: '/auth/discord',
+  };
+  await act(async () => {
+    renderer.update(React.createElement(WithdrawalHistoryTable, { lastUpdated: 1 }));
+  });
+  await act(async () => {
+    whDeferredA.resolve({
+      success: true,
+      withdrawals: [
+        {
+          id: 901,
+          withdrawalRef: 'LEAK-WTH-A',
+          payoutMethod: 'USDT_BEP20',
+          requestedUsd: '999.00',
+          fixedFeeUsd: '0.30',
+          netUsd: '998.70',
+          quotedNetPayoutAmount: '998.70',
+          quotedCurrency: 'USDT',
+          maskedDestinationAddress: '0xAAAA...AAAA',
+          canCancel: false,
+          createdAt: '2026-03-01T00:00:00.000Z',
+          status: 'PAID',
+          simplifiedStatus: { label: 'Paid', colorClass: 'ok', rawStatus: 'PAID' },
+        },
+      ],
+      pagination: { page: 1, limit: 10, total: 1, totalPages: 1 },
+    });
+  });
+  await flushMicrotasks();
+  assert(!collectText(renderer.toJSON()).includes('LEAK-WTH-A'), 'Late User A withdrawal history must NEVER render under User B');
+  await act(async () => {
+    whDeferredB.resolve({
+      success: true,
+      withdrawals: [],
+      pagination: { page: 1, limit: 10, total: 0, totalPages: 1 },
+    });
+  });
+  await flushMicrotasks();
+  await act(async () => { renderer.unmount(); });
+
+  // DepositWizard deferred submission reject under User A must NEVER pollute User B
+  const dwDeferredA = createDeferred();
+  let dwSuccessCalls = 0;
+  handlers.fetchIrtQuote = async () => ({
+    success: true,
+    quote: {
+      targetUsdCents: 5000,
+      adminUsdIrtRate: 95000,
+      incomingIrtFeeRate: 0.01,
+      baseIrtAmount: 4750000,
+      feeIrtAmount: 47500,
+      totalIrtAmount: 4797500,
+      quoteExpiresAt: new Date(Date.now() + 10 * 60000).toISOString(),
+      quoteHash: 'hash-dw-a',
+    },
+  });
+  handlers.uploadReceiptFile = async () => ({ success: true, fileKey: 'receipts/dw-a.png' });
+  handlers.submitIrtDepositRequest = async () => dwDeferredA.promise;
+  mockAuthState = {
+    user: { discordId: 'dw_A', username: 'DwA', displayName: 'DW A', roles: ['advertiser'] },
+    status: 'authenticated',
+    hasRole: (r) => r === 'advertiser',
+    logout: async () => {},
+    loginUrl: '/auth/discord',
+  };
+  const dwBank = { bankName: 'Saman', cardNumber: '6219-8610-0000-2222', accountHolder: 'G4X Official', isConfigured: true };
+  const dwRates = { adminUsdIrtRate: 95000, incomingIrtFeeRate: 0.01, isCryptoActive: true, cryptoLiveCollectionEnabled: true, liveCreditsEnabled: true, quoteTtlMinutes: 15 };
+  await act(async () => {
+    renderer = create(React.createElement(DepositWizard, { userId: 'dw_A', bankDetails: dwBank, ratesAndPolicies: dwRates, onDepositSuccess: () => { dwSuccessCalls++; } }));
+  });
+  await act(async () => { findButtonByText(renderer.root, 'Continue').props.onClick(); });
+  await act(async () => { await new Promise((r) => setTimeout(r, 340)); });
+  const dwInputs = renderer.root.findAll((n) => n.type === 'input' && n.props.type === 'text');
+  await act(async () => {
+    dwInputs[0].props.onChange({ target: { value: '1234' } });
+    dwInputs[1].props.onChange({ target: { value: 'DW-REF-A' } });
+    await renderer.root.find((n) => n.type === 'input' && n.props.type === 'file').props.onChange({ target: { files: [{ name: 'r.png', size: 512 }] } });
+  });
+  await flushMicrotasks();
+  await act(async () => { findButtonByText(renderer.root, 'Continue to Review').props.onClick(); });
+  await act(async () => { void findButtonByText(renderer.root, 'Confirm & Submit Deposit').props.onClick(); });
+
+  // Switch dw_A -> dw_B before dwDeferredA resolves
+  mockAuthState = {
+    user: { discordId: 'dw_B', username: 'DwB', displayName: 'DW B', roles: ['advertiser'] },
+    status: 'authenticated',
+    hasRole: (r) => r === 'advertiser',
+    logout: async () => {},
+    loginUrl: '/auth/discord',
+  };
+  await act(async () => {
+    renderer.update(React.createElement(DepositWizard, { userId: 'dw_B', bankDetails: dwBank, ratesAndPolicies: dwRates, onDepositSuccess: () => { dwSuccessCalls++; } }));
+  });
+  await act(async () => {
+    dwDeferredA.reject(new Error('Stale Deposit A Error'));
+  });
+  await flushMicrotasks();
+  assert(!collectText(renderer.toJSON()).includes('Stale Deposit A Error'), 'Stale Deposit A error must never display under User B');
+  assert.equal(dwSuccessCalls, 0);
+  await act(async () => { renderer.unmount(); });
+  console.log('   ✓ Cross-component deferred isolation passed');
+
+  console.log('\n✅ ALL TASK-005.1 & TASK-005.2 FRONTEND REMEDIATION TESTS PASSED!\n');
 }
 
 runTests().catch((err) => {

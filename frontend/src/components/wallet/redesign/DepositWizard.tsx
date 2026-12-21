@@ -1,12 +1,14 @@
 /** DepositWizard — Wallet Deposit Workflow (Card to Card IRT & NOWPayments) */
-import React, { useState } from 'react';
+import React, { useState, useRef } from 'react';
 import { CreditCard, Check } from 'lucide-react';
+import { useAuth } from '../../../hooks/useAuth';
 import { OfficialBankDetailsData, RatesAndPoliciesData } from '../../../types/wallet';
 import {
   submitIrtDepositRequest,
   createWalletCryptoDepositIntent,
   cancelWalletDepositIntent,
 } from '../../../services/wallet';
+import { IdentityRequestTracker } from '../../../utils/userStateGuard';
 import { PaymentMethodSelector, PaymentMethodId } from './PaymentMethodSelector';
 import { CardToCardDepositForm, CardToCardFormData } from './CardToCardDepositForm';
 import { CryptoDepositForm, CryptoFormData } from './CryptoDepositForm';
@@ -43,6 +45,14 @@ export const DepositWizard: React.FC<DepositWizardProps> = ({
   userId = null,
   onDepositSuccess,
 }) => {
+  const { user, status } = useAuth();
+  const effectiveUserId = userId ?? (status === 'authenticated' ? user?.discordId ?? null : null);
+
+  const trackerRef = useRef(new IdentityRequestTracker());
+  if (trackerRef.current.getActiveUser() !== effectiveUserId) {
+    trackerRef.current.setActiveUser(effectiveUserId);
+  }
+
   // Stepper state: 1 = Payment Method, 2 = Details, 3 = Confirm, 4 = Success
   const [currentStep, setCurrentStep] = useState<1 | 2 | 3 | 4>(1);
   const [selectedMethod, setSelectedMethod] = useState<PaymentMethodId | null>('card_to_card');
@@ -61,6 +71,7 @@ export const DepositWizard: React.FC<DepositWizardProps> = ({
 
   // Reset all pending wizard form/quote/invoice state on account switch or logout
   React.useEffect(() => {
+    trackerRef.current.setActiveUser(effectiveUserId);
     singleFlightRef.current = false;
     setCurrentStep(1);
     setSelectedMethod('card_to_card');
@@ -72,11 +83,14 @@ export const DepositWizard: React.FC<DepositWizardProps> = ({
     setActiveCryptoInvoice(null);
     setCancellingInvoice(false);
     setCancelError(null);
-  }, [userId]);
+    return () => {
+      trackerRef.current.invalidateAll();
+    };
+  }, [effectiveUserId]);
 
   // Handle final submission in Step 3
   const handleConfirmSubmit = async () => {
-    if (singleFlightRef.current || isSubmitting) return;
+    if (singleFlightRef.current || isSubmitting || !effectiveUserId) return;
     setSubmitError(null);
     setCancelError(null);
 
@@ -100,6 +114,7 @@ export const DepositWizard: React.FC<DepositWizardProps> = ({
       }
     }
 
+    const req = trackerRef.current.begin('deposit-submit', effectiveUserId);
     singleFlightRef.current = true;
     setIsSubmitting(true);
 
@@ -122,6 +137,9 @@ export const DepositWizard: React.FC<DepositWizardProps> = ({
         };
 
         const res = await submitIrtDepositRequest(payload);
+        if (!trackerRef.current.isCurrent('deposit-submit', req.generation, req.expectedUserId)) {
+          return;
+        }
         setActiveCryptoInvoice(null);
         if (res && res.success && res.fundingRequest?.fundingRef) {
           setLastRefId(res.fundingRequest.fundingRef);
@@ -137,6 +155,9 @@ export const DepositWizard: React.FC<DepositWizardProps> = ({
         }
         const parsedAmount = parseFloat(cryptoFormData.amountUsd);
         const res = await createWalletCryptoDepositIntent(parsedAmount, cryptoFormData.payCurrency);
+        if (!trackerRef.current.isCurrent('deposit-submit', req.generation, req.expectedUserId)) {
+          return;
+        }
         const invoiceUrl = res.invoiceUrl || res.deposit?.invoiceUrl;
         if (res.success && invoiceUrl && res.deposit) {
           setActiveCryptoInvoice({
@@ -155,28 +176,42 @@ export const DepositWizard: React.FC<DepositWizardProps> = ({
         }
       }
     } catch (err: unknown) {
+      if (!trackerRef.current.isCurrent('deposit-submit', req.generation, req.expectedUserId)) {
+        return;
+      }
       setSubmitError(err instanceof Error ? err.message : 'Error communicating with financial settlement service.');
     } finally {
-      singleFlightRef.current = false;
-      setIsSubmitting(false);
+      if (trackerRef.current.isCurrent('deposit-submit', req.generation, req.expectedUserId)) {
+        singleFlightRef.current = false;
+        setIsSubmitting(false);
+      }
     }
   };
 
   const handleCancelCryptoInvoice = async () => {
-    if (!activeCryptoInvoice || singleFlightRef.current) return;
+    if (!activeCryptoInvoice || singleFlightRef.current || !effectiveUserId) return;
+    const req = trackerRef.current.begin('deposit-cancel-invoice', effectiveUserId);
     singleFlightRef.current = true;
     setCancellingInvoice(true);
     setCancelError(null);
     try {
       await cancelWalletDepositIntent(activeCryptoInvoice.id);
+      if (!trackerRef.current.isCurrent('deposit-cancel-invoice', req.generation, req.expectedUserId)) {
+        return;
+      }
       setActiveCryptoInvoice(null);
       setCurrentStep(1);
       onDepositSuccess();
     } catch (err: unknown) {
+      if (!trackerRef.current.isCurrent('deposit-cancel-invoice', req.generation, req.expectedUserId)) {
+        return;
+      }
       setCancelError(err instanceof Error ? err.message : 'Failed to cancel NOWPayments invoice.');
     } finally {
-      singleFlightRef.current = false;
-      setCancellingInvoice(false);
+      if (trackerRef.current.isCurrent('deposit-cancel-invoice', req.generation, req.expectedUserId)) {
+        singleFlightRef.current = false;
+        setCancellingInvoice(false);
+      }
     }
   };
 
@@ -384,6 +419,8 @@ export const DepositWizard: React.FC<DepositWizardProps> = ({
         {/* STEP 2: Enter Payment Details (Dynamic Form) */}
         {currentStep === 2 && selectedMethod === 'card_to_card' && (
           <CardToCardDepositForm
+            key={effectiveUserId || 'anon'}
+            userId={effectiveUserId}
             bankDetails={bankDetails}
             ratesAndPolicies={ratesAndPolicies}
             initialData={cardFormData}
@@ -397,6 +434,7 @@ export const DepositWizard: React.FC<DepositWizardProps> = ({
 
         {currentStep === 2 && selectedMethod === 'crypto' && (
           <CryptoDepositForm
+            key={effectiveUserId || 'anon'}
             ratesAndPolicies={ratesAndPolicies}
             initialData={cryptoFormData}
             onBack={() => setCurrentStep(1)}

@@ -65,8 +65,44 @@ export interface AdminKycListResponse {
  * Fetches public active catalog for games, currencies, regions, delivery methods
  */
 export async function fetchPublicCatalog(): Promise<PublicCatalogResponse> {
-  const res = await apiRequest<{ success: boolean; data: PublicCatalogResponse }>('/api/exchange/catalog');
-  return res.data;
+  const res = await apiRequest<{
+    success: boolean;
+    data: Partial<PublicCatalogResponse> & {
+      games?: Array<
+        ExchangeGameItem & {
+          currencies?: ExchangeCurrencyItem[];
+          regions?: ExchangeRegionItem[];
+        }
+      >;
+      globalRegions?: ExchangeRegionItem[];
+    };
+  }>('/api/exchange/catalog');
+
+  const raw = res.data || {};
+  const games = Array.isArray(raw.games) ? raw.games : [];
+  const currencies = Array.isArray(raw.currencies)
+    ? raw.currencies
+    : games.flatMap((g) => (Array.isArray(g.currencies) ? g.currencies : []));
+
+  const regionMap = new Map<string, ExchangeRegionItem>();
+  for (const r of Array.isArray(raw.regions) ? raw.regions : []) {
+    regionMap.set(r.id, r);
+  }
+  for (const r of Array.isArray(raw.globalRegions) ? raw.globalRegions : []) {
+    regionMap.set(r.id, r);
+  }
+  for (const g of games) {
+    for (const r of Array.isArray(g.regions) ? g.regions : []) {
+      regionMap.set(r.id, r);
+    }
+  }
+
+  return {
+    games,
+    currencies,
+    regions: Array.from(regionMap.values()),
+    deliveryMethods: Array.isArray(raw.deliveryMethods) ? raw.deliveryMethods : [],
+  };
 }
 
 /**

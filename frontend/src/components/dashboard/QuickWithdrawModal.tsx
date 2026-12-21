@@ -1,6 +1,6 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { X, Wallet, CheckCircle2, ArrowRight, AlertCircle, Lock, ShieldCheck } from 'lucide-react';
+import { X, Wallet, CheckCircle2, ArrowRight, AlertCircle, Lock, ShieldCheck, RefreshCw } from 'lucide-react';
 import { useAuth } from '../../hooks/useAuth';
 import {
   fetchWithdrawalOverview,
@@ -13,6 +13,7 @@ import {
   IdentityRequestTracker,
   createIdentityScoped,
   readIdentityScoped,
+  IdentityScopedValue,
 } from '../../utils/userStateGuard';
 
 interface QuickWithdrawModalProps {
@@ -21,9 +22,23 @@ interface QuickWithdrawModalProps {
 }
 
 interface QuickWithdrawAuthoritativeState {
-  overview: WithdrawalOverviewResponse | null;
+  overview: WithdrawalOverviewResponse;
   isFrozen: boolean;
   frozenUsd: string;
+}
+
+interface BoundWithdrawalQuote {
+  quote: WithdrawalQuoteData;
+  ownerUserId: string;
+  payoutMethod: 'USDT_BEP20' | 'IRT_BANK';
+  requestedUsdCents: number;
+  normalizedDestination: string;
+}
+
+function normalizeDestinationValue(method: 'USDT_BEP20' | 'IRT_BANK', raw: string): string {
+  const trimmed = raw.trim();
+  if (method === 'USDT_BEP20') return trimmed.toLowerCase();
+  return trimmed.replace(/[\s-]/g, '').toUpperCase();
 }
 
 export const QuickWithdrawModal: React.FC<QuickWithdrawModalProps> = ({
@@ -35,46 +50,53 @@ export const QuickWithdrawModal: React.FC<QuickWithdrawModalProps> = ({
   const currentUserId = status === 'authenticated' ? user?.discordId ?? null : null;
 
   const trackerRef = useRef(new IdentityRequestTracker());
+  if (trackerRef.current.getActiveUser() !== currentUserId) {
+    trackerRef.current.setActiveUser(currentUserId);
+  }
   const singleFlightRef = useRef(false);
 
-  const [scopedState, setScopedState] = useState(() =>
-    createIdentityScoped<QuickWithdrawAuthoritativeState | null>(null, null)
+  const [scopedState, setScopedState] = useState<IdentityScopedValue<QuickWithdrawAuthoritativeState | null>>(() =>
+    createIdentityScoped(null, null)
   );
   const [loadingOverview, setLoadingOverview] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
 
   const [method, setMethod] = useState<'USDT_BEP20' | 'IRT_BANK'>('USDT_BEP20');
+  const methodRef = useRef<'USDT_BEP20' | 'IRT_BANK'>(method);
+  methodRef.current = method;
+
   const [amount, setAmount] = useState('');
   const [destinationAddress, setDestinationAddress] = useState('');
   const [accountHolder, setAccountHolder] = useState('');
 
-  const [quote, setQuote] = useState<WithdrawalQuoteData | null>(null);
+  const [scopedQuote, setScopedQuote] = useState<IdentityScopedValue<BoundWithdrawalQuote | null>>(() =>
+    createIdentityScoped(null, null)
+  );
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
-  const [confirmedRef, setConfirmedRef] = useState<string | null>(null);
-  const [confirmedUsd, setConfirmedUsd] = useState<string | null>(null);
+  const [scopedConfirmed, setScopedConfirmed] = useState<
+    IdentityScopedValue<{ ref: string; usd: string } | null>
+  >(() => createIdentityScoped(null, null));
 
   const authState = readIdentityScoped(scopedState, currentUserId, null);
+  const boundQuote = readIdentityScoped(scopedQuote, currentUserId, null);
+  const quote = boundQuote?.quote ?? null;
+  const confirmedInfo = readIdentityScoped(scopedConfirmed, currentUserId, null);
+
   const availableCents = authState?.overview?.wallet?.availableCents ?? 0;
+  const eligibleCents = authState?.overview?.wallet?.eligibleWithdrawalCents ?? availableCents;
+  const maxWithdrawableCents = Math.max(0, Math.min(availableCents, eligibleCents));
   const availableUsd = authState?.overview?.wallet?.availableUsd ?? '0.00';
-  const isFrozen = Boolean(authState?.isFrozen);
+  const eligibleUsd = authState?.overview?.wallet?.eligibleWithdrawalUsd ?? availableUsd;
+  const isAuthoritativeWalletVerified = Boolean(currentUserId && authState && !loadError);
+  const isFrozen = authState ? authState.isFrozen : true;
   const frozenUsd = authState?.frozenUsd ?? '0.00';
 
-  // Reset form & load authoritative data per authenticated user
-  useEffect(() => {
-    trackerRef.current.setActiveUser(currentUserId);
-    singleFlightRef.current = false;
-    setAmount('');
-    setDestinationAddress('');
-    setAccountHolder('');
-    setQuote(null);
-    setSubmitError(null);
-    setConfirmedRef(null);
-    setConfirmedUsd(null);
-
+  const loadAuthoritativeOverview = useCallback(async () => {
     if (!currentUserId) {
+      setScopedState(createIdentityScoped(null, null));
       setLoadingOverview(false);
-      setLoadError('Authentication session required.');
+      setLoadError('Authentication session required before requesting a withdrawal.');
       return;
     }
 
@@ -82,56 +104,98 @@ export const QuickWithdrawModal: React.FC<QuickWithdrawModalProps> = ({
     setLoadingOverview(true);
     setLoadError(null);
 
-    Promise.all([
-      fetchWithdrawalOverview({ signal: req.signal }),
-      fetchWalletOverview({ signal: req.signal }).catch(() => null),
-    ])
-      .then(([withdrawRes, walletRes]) => {
-        if (!trackerRef.current.isCurrent('quick-withdraw-overview', req.generation, req.expectedUserId)) {
-          return;
-        }
-        const pref = withdrawRes?.payoutPreference;
-        const resolvedFrozen = Boolean(walletRes?.wallet?.isFrozen);
-        const resolvedFrozenUsd = walletRes?.wallet?.frozenUsd || '0.00';
+    try {
+      const [withdrawRes, walletRes] = await Promise.all([
+        fetchWithdrawalOverview({ signal: req.signal }),
+        fetchWalletOverview({ signal: req.signal }),
+      ]);
+      if (!trackerRef.current.isCurrent('quick-withdraw-overview', req.generation, req.expectedUserId)) {
+        return;
+      }
 
-        setScopedState(
-          createIdentityScoped(currentUserId, {
-            overview: withdrawRes,
-            isFrozen: resolvedFrozen,
-            frozenUsd: resolvedFrozenUsd,
-          })
+      const hasValidWithdraw = Boolean(withdrawRes && withdrawRes.success && withdrawRes.wallet);
+      const hasValidWallet = Boolean(
+        walletRes && walletRes.success && walletRes.wallet && typeof walletRes.wallet.isFrozen === 'boolean'
+      );
+
+      if (!hasValidWithdraw || !hasValidWallet) {
+        setScopedState(createIdentityScoped(req.expectedUserId, null));
+        setLoadError(
+          'Unable to verify wallet frozen status and withdrawal eligibility. Withdrawals are disabled until verification succeeds.'
         );
+        return;
+      }
 
-        // Prefill ONLY from authenticated user's real saved payout preferences
-        if (pref?.cryptoAddress && method === 'USDT_BEP20') {
-          setDestinationAddress(pref.cryptoAddress);
-        } else if (pref?.bankIban && method === 'IRT_BANK') {
-          setDestinationAddress(pref.bankIban);
-        }
-        if (pref?.bankAccountHolder) {
-          setAccountHolder(pref.bankAccountHolder);
-        }
-      })
-      .catch((err: any) => {
-        if (!trackerRef.current.isCurrent('quick-withdraw-overview', req.generation, req.expectedUserId)) {
-          return;
-        }
-        setLoadError(err?.message || 'Unable to load authoritative withdrawal eligibility.');
-      })
-      .finally(() => {
-        if (trackerRef.current.isCurrent('quick-withdraw-overview', req.generation, req.expectedUserId)) {
-          setLoadingOverview(false);
-        }
-      });
+      const pref = withdrawRes.payoutPreference;
+      const resolvedFrozen: boolean = walletRes.wallet.isFrozen === true;
+      const resolvedFrozenUsd = walletRes.wallet.frozenUsd || '0.00';
+
+      setScopedState(
+        createIdentityScoped(req.expectedUserId, {
+          overview: withdrawRes,
+          isFrozen: resolvedFrozen,
+          frozenUsd: resolvedFrozenUsd,
+        })
+      );
+
+      // Prefill ONLY from authenticated user's real saved payout preferences
+      if (pref?.cryptoAddress && methodRef.current === 'USDT_BEP20') {
+        setDestinationAddress((prev) => (prev ? prev : pref.cryptoAddress || ''));
+      } else if (pref?.bankIban && methodRef.current === 'IRT_BANK') {
+        setDestinationAddress((prev) => (prev ? prev : pref.bankIban || ''));
+      }
+      if (pref?.bankAccountHolder) {
+        setAccountHolder((prev) => (prev ? prev : pref.bankAccountHolder || ''));
+      }
+    } catch (err: unknown) {
+      if (
+        (err instanceof Error && err.name === 'AbortError') ||
+        !trackerRef.current.isCurrent('quick-withdraw-overview', req.generation, req.expectedUserId)
+      ) {
+        return;
+      }
+      setScopedState(createIdentityScoped(req.expectedUserId, null));
+      setLoadError(
+        err instanceof Error
+          ? `${err.message} Withdrawals are blocked until wallet eligibility is verified.`
+          : 'Unable to verify wallet frozen status and eligibility. Withdrawals are blocked.'
+      );
+    } finally {
+      if (trackerRef.current.isCurrent('quick-withdraw-overview', req.generation, req.expectedUserId)) {
+        setLoadingOverview(false);
+      }
+    }
+  }, [currentUserId]);
+
+  // Reset form & load authoritative data per authenticated user
+  useEffect(() => {
+    trackerRef.current.setActiveUser(currentUserId);
+    singleFlightRef.current = false;
+    setIsSubmitting(false);
+    setAmount('');
+    setDestinationAddress('');
+    setAccountHolder('');
+    setScopedQuote(createIdentityScoped(currentUserId, null));
+    setSubmitError(null);
+    setScopedConfirmed(createIdentityScoped(currentUserId, null));
+    setScopedState(createIdentityScoped(currentUserId, null));
+
+    void loadAuthoritativeOverview();
 
     return () => {
       trackerRef.current.invalidateAll();
     };
-  }, [currentUserId]);
+  }, [currentUserId, loadAuthoritativeOverview]);
+
+  const invalidatePendingQuote = () => {
+    trackerRef.current.invalidate('quick-withdraw-quote');
+    setScopedQuote(createIdentityScoped(currentUserId, null));
+  };
 
   const handleMethodSwitch = (nextMethod: 'USDT_BEP20' | 'IRT_BANK') => {
+    if (singleFlightRef.current || isSubmitting) return;
+    invalidatePendingQuote();
     setMethod(nextMethod);
-    setQuote(null);
     setSubmitError(null);
     const pref = authState?.overview?.payoutPreference;
     if (nextMethod === 'USDT_BEP20') {
@@ -143,14 +207,15 @@ export const QuickWithdrawModal: React.FC<QuickWithdrawModalProps> = ({
   };
 
   const handlePreset = (pct: number) => {
-    if (availableCents <= 0) {
+    if (isSubmitting || !isAuthoritativeWalletVerified || isFrozen) return;
+    invalidatePendingQuote();
+    if (maxWithdrawableCents <= 0) {
       setAmount('0.00');
       return;
     }
-    const presetCents = Math.floor(availableCents * pct);
+    const presetCents = Math.floor(maxWithdrawableCents * pct);
     setAmount((presetCents / 100).toFixed(2));
     setSubmitError(null);
-    setQuote(null);
   };
 
   const handleRequestQuote = async (e: React.FormEvent) => {
@@ -158,7 +223,12 @@ export const QuickWithdrawModal: React.FC<QuickWithdrawModalProps> = ({
     if (singleFlightRef.current || isSubmitting || !currentUserId) return;
     setSubmitError(null);
 
-    if (isFrozen) {
+    if (!isAuthoritativeWalletVerified || !authState) {
+      setSubmitError('Authoritative wallet status could not be verified. Retry verification before requesting a quote.');
+      return;
+    }
+
+    if (authState.isFrozen) {
       setSubmitError(`Your wallet balance is currently frozen ($${frozenUsd}). Withdrawals are blocked.`);
       return;
     }
@@ -175,7 +245,15 @@ export const QuickWithdrawModal: React.FC<QuickWithdrawModalProps> = ({
       return;
     }
     if (requestedUsdCents > availableCents) {
-      setSubmitError(`Requested amount ($${(requestedUsdCents / 100).toFixed(2)}) exceeds available balance ($${availableUsd}).`);
+      setSubmitError(
+        `Requested amount ($${(requestedUsdCents / 100).toFixed(2)}) exceeds available balance ($${availableUsd}).`
+      );
+      return;
+    }
+    if (requestedUsdCents > eligibleCents) {
+      setSubmitError(
+        `Requested amount ($${(requestedUsdCents / 100).toFixed(2)}) exceeds eligible withdrawal balance ($${eligibleUsd}).`
+      );
       return;
     }
 
@@ -202,41 +280,91 @@ export const QuickWithdrawModal: React.FC<QuickWithdrawModalProps> = ({
       }
     }
 
+    const requestedMethod = method;
+    const expectedNormalizedDest = normalizeDestinationValue(requestedMethod, trimmedDest);
+
     singleFlightRef.current = true;
     setIsSubmitting(true);
     const req = trackerRef.current.begin('quick-withdraw-quote', currentUserId);
     try {
       const res = await requestWithdrawalQuote({
-        payoutMethod: method,
+        payoutMethod: requestedMethod,
         requestedUsdCents,
         destinationAddress: trimmedDest,
-        destinationAccountHolder: method === 'IRT_BANK' ? accountHolder.trim() || undefined : undefined,
+        destinationAccountHolder: requestedMethod === 'IRT_BANK' ? accountHolder.trim() || undefined : undefined,
       });
       if (!trackerRef.current.isCurrent('quick-withdraw-quote', req.generation, req.expectedUserId)) {
         return;
       }
       if (res && res.success && res.quote) {
-        setQuote(res.quote);
+        const ownerUserId = req.expectedUserId ?? currentUserId;
+        if (!ownerUserId) return;
+        setScopedQuote(
+          createIdentityScoped(ownerUserId, {
+            quote: res.quote,
+            ownerUserId,
+            payoutMethod: requestedMethod,
+            requestedUsdCents,
+            normalizedDestination: expectedNormalizedDest,
+          })
+        );
       } else {
         setSubmitError(res?.error || 'Failed to obtain authoritative withdrawal quote.');
       }
-    } catch (err: any) {
+    } catch (err: unknown) {
       if (!trackerRef.current.isCurrent('quick-withdraw-quote', req.generation, req.expectedUserId)) {
         return;
       }
-      setSubmitError(err?.message || 'Failed to generate withdrawal quote.');
+      setSubmitError(err instanceof Error ? err.message : 'Failed to generate withdrawal quote.');
     } finally {
-      singleFlightRef.current = false;
-      setIsSubmitting(false);
+      if (trackerRef.current.isCurrent('quick-withdraw-quote', req.generation, req.expectedUserId)) {
+        singleFlightRef.current = false;
+        setIsSubmitting(false);
+      }
     }
   };
 
   const handleConfirmWithdrawal = async () => {
-    if (singleFlightRef.current || isSubmitting || !quote || !currentUserId) return;
+    if (singleFlightRef.current || isSubmitting || !boundQuote || !currentUserId) return;
     setSubmitError(null);
 
-    if (quote.quoteExpiresAt && new Date(quote.quoteExpiresAt).getTime() <= Date.now()) {
-      setQuote(null);
+    if (!isAuthoritativeWalletVerified || !authState || authState.isFrozen) {
+      setScopedQuote(createIdentityScoped(currentUserId, null));
+      setSubmitError(
+        authState?.isFrozen
+          ? `Your wallet is frozen ($${frozenUsd}). Withdrawals are blocked.`
+          : 'Wallet verification expired or unavailable. Please verify wallet status and request a new quote.'
+      );
+      return;
+    }
+
+    if (boundQuote.ownerUserId !== currentUserId) {
+      setScopedQuote(createIdentityScoped(currentUserId, null));
+      setSubmitError('Quote ownership mismatch detected. Please request a fresh quote.');
+      return;
+    }
+
+    const activeQ = boundQuote.quote;
+    const currentEnteredCents = Math.round((parseFloat(amount) || 0) * 100);
+    const currentNormalizedDest = normalizeDestinationValue(method, destinationAddress);
+    const serverDest = activeQ.destinationAddress
+      ? normalizeDestinationValue(method, activeQ.destinationAddress)
+      : null;
+    if (
+      activeQ.payoutMethod !== boundQuote.payoutMethod ||
+      boundQuote.payoutMethod !== method ||
+      activeQ.requestedUsdCents !== boundQuote.requestedUsdCents ||
+      boundQuote.requestedUsdCents !== currentEnteredCents ||
+      (serverDest !== null && serverDest !== boundQuote.normalizedDestination) ||
+      boundQuote.normalizedDestination !== currentNormalizedDest
+    ) {
+      setScopedQuote(createIdentityScoped(currentUserId, null));
+      setSubmitError('Withdrawal quote parameters changed. Please request a fresh quote.');
+      return;
+    }
+
+    if (activeQ.quoteExpiresAt && new Date(activeQ.quoteExpiresAt).getTime() <= Date.now()) {
+      setScopedQuote(createIdentityScoped(currentUserId, null));
       setSubmitError('This withdrawal quote has expired. Please request a fresh quote.');
       return;
     }
@@ -245,27 +373,29 @@ export const QuickWithdrawModal: React.FC<QuickWithdrawModalProps> = ({
     setIsSubmitting(true);
     const req = trackerRef.current.begin('quick-withdraw-confirm', currentUserId);
     try {
-      const res = await confirmWithdrawalRequest(quote.id);
+      const res = await confirmWithdrawalRequest(activeQ.id);
       if (!trackerRef.current.isCurrent('quick-withdraw-confirm', req.generation, req.expectedUserId)) {
         return;
       }
       if (res && res.success && res.request) {
         const ref = res.request.withdrawalRef;
         const reqUsd = res.request.requestedUsd;
-        setConfirmedRef(ref);
-        setConfirmedUsd(reqUsd);
+        setScopedConfirmed(createIdentityScoped(req.expectedUserId, { ref, usd: reqUsd }));
+        setScopedQuote(createIdentityScoped(req.expectedUserId, null));
         onSuccess(`Withdrawal #${ref} ($${reqUsd} USD) confirmed and queued for settlement.`);
       } else {
         setSubmitError('Withdrawal confirmation rejected by server.');
       }
-    } catch (err: any) {
+    } catch (err: unknown) {
       if (!trackerRef.current.isCurrent('quick-withdraw-confirm', req.generation, req.expectedUserId)) {
         return;
       }
-      setSubmitError(err?.message || 'Withdrawal confirmation failed.');
+      setSubmitError(err instanceof Error ? err.message : 'Withdrawal confirmation failed.');
     } finally {
-      singleFlightRef.current = false;
-      setIsSubmitting(false);
+      if (trackerRef.current.isCurrent('quick-withdraw-confirm', req.generation, req.expectedUserId)) {
+        singleFlightRef.current = false;
+        setIsSubmitting(false);
+      }
     }
   };
 
@@ -348,6 +478,7 @@ export const QuickWithdrawModal: React.FC<QuickWithdrawModalProps> = ({
         ) : loadError ? (
           <div style={{ padding: '1.75rem 1.5rem', display: 'flex', flexDirection: 'column', gap: '1rem' }}>
             <div
+              role="alert"
               style={{
                 padding: '0.85rem 1rem',
                 borderRadius: '10px',
@@ -363,34 +494,57 @@ export const QuickWithdrawModal: React.FC<QuickWithdrawModalProps> = ({
               <AlertCircle size={16} />
               <span>{loadError}</span>
             </div>
-            <button
-              type="button"
-              onClick={() => {
-                onClose();
-                navigate('/withdraw');
-              }}
-              style={{
-                padding: '0.65rem 1rem',
-                borderRadius: '8px',
-                backgroundColor: '#D6A600',
-                color: '#0B0C10',
-                border: 'none',
-                fontSize: '0.85rem',
-                fontWeight: 800,
-                cursor: 'pointer',
-              }}
-            >
-              Open Full Withdrawal Portal
-            </button>
+            <div style={{ display: 'flex', gap: '0.75rem' }}>
+              <button
+                type="button"
+                onClick={() => void loadAuthoritativeOverview()}
+                style={{
+                  padding: '0.65rem 1rem',
+                  borderRadius: '8px',
+                  backgroundColor: 'rgba(255, 255, 255, 0.08)',
+                  color: '#F4F4F5',
+                  border: '1px solid rgba(255, 255, 255, 0.16)',
+                  fontSize: '0.85rem',
+                  fontWeight: 700,
+                  cursor: 'pointer',
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: '0.4rem',
+                }}
+              >
+                <RefreshCw size={14} />
+                <span>Retry</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  onClose();
+                  navigate('/withdraw');
+                }}
+                style={{
+                  flex: 1,
+                  padding: '0.65rem 1rem',
+                  borderRadius: '8px',
+                  backgroundColor: '#D6A600',
+                  color: '#0B0C10',
+                  border: 'none',
+                  fontSize: '0.85rem',
+                  fontWeight: 800,
+                  cursor: 'pointer',
+                }}
+              >
+                Open Full Withdrawal Portal
+              </button>
+            </div>
           </div>
-        ) : confirmedRef ? (
+        ) : confirmedInfo ? (
           <div style={{ padding: '2.5rem 1.5rem', textAlign: 'center' }}>
             <CheckCircle2 size={48} color="#36C98F" style={{ margin: '0 auto 1rem' }} />
             <h4 style={{ margin: '0 0 0.5rem 0', fontSize: '1.2rem', color: '#F4F4F5', fontWeight: 800 }}>
-              Withdrawal Confirmed (#{confirmedRef})
+              Withdrawal Confirmed (#{confirmedInfo.ref})
             </h4>
             <p style={{ margin: '0 0 1.5rem 0', fontSize: '0.85rem', color: '#A1A1AA' }}>
-              ${confirmedUsd} USD has been reserved from your available balance and queued for settlement.
+              ${confirmedInfo.usd} USD has been reserved from your available balance and queued for settlement.
             </p>
             <button
               type="button"
@@ -461,7 +615,7 @@ export const QuickWithdrawModal: React.FC<QuickWithdrawModalProps> = ({
               <div style={{ display: 'flex', justifyContent: 'space-between' }}>
                 <span style={{ color: '#A1A1AA' }}>Destination:</span>
                 <span style={{ color: '#F4F4F5', fontFamily: 'monospace', fontSize: '0.78rem' }}>
-                  {quote.destinationAddress}
+                  {quote.maskedDestinationAddress || quote.destinationAddress || destinationAddress}
                 </span>
               </div>
               {quote.quoteExpiresAt && (
@@ -479,7 +633,7 @@ export const QuickWithdrawModal: React.FC<QuickWithdrawModalProps> = ({
                 type="button"
                 disabled={isSubmitting}
                 onClick={() => {
-                  setQuote(null);
+                  setScopedQuote(createIdentityScoped(currentUserId, null));
                   setSubmitError(null);
                 }}
                 style={{
@@ -579,6 +733,7 @@ export const QuickWithdrawModal: React.FC<QuickWithdrawModalProps> = ({
               <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0.5rem' }}>
                 <button
                   type="button"
+                  disabled={isSubmitting || isFrozen || !isAuthoritativeWalletVerified}
                   onClick={() => handleMethodSwitch('USDT_BEP20')}
                   style={{
                     padding: '0.6rem',
@@ -588,13 +743,14 @@ export const QuickWithdrawModal: React.FC<QuickWithdrawModalProps> = ({
                     color: method === 'USDT_BEP20' ? '#D6A600' : '#A1A1AA',
                     fontSize: '0.8rem',
                     fontWeight: 700,
-                    cursor: 'pointer',
+                    cursor: isSubmitting || isFrozen || !isAuthoritativeWalletVerified ? 'not-allowed' : 'pointer',
                   }}
                 >
                   USDT (BEP-20)
                 </button>
                 <button
                   type="button"
+                  disabled={isSubmitting || isFrozen || !isAuthoritativeWalletVerified}
                   onClick={() => handleMethodSwitch('IRT_BANK')}
                   style={{
                     padding: '0.6rem',
@@ -604,7 +760,7 @@ export const QuickWithdrawModal: React.FC<QuickWithdrawModalProps> = ({
                     color: method === 'IRT_BANK' ? '#D6A600' : '#A1A1AA',
                     fontSize: '0.8rem',
                     fontWeight: 700,
-                    cursor: 'pointer',
+                    cursor: isSubmitting || isFrozen || !isAuthoritativeWalletVerified ? 'not-allowed' : 'pointer',
                   }}
                 >
                   IRT Bank (Shaba/Card)
@@ -627,7 +783,7 @@ export const QuickWithdrawModal: React.FC<QuickWithdrawModalProps> = ({
                     <button
                       key={p.label}
                       type="button"
-                      disabled={isFrozen || availableCents <= 0}
+                      disabled={isSubmitting || isFrozen || !isAuthoritativeWalletVerified || maxWithdrawableCents <= 0}
                       onClick={() => handlePreset(p.val)}
                       style={{
                         padding: '1px 6px',
@@ -636,7 +792,10 @@ export const QuickWithdrawModal: React.FC<QuickWithdrawModalProps> = ({
                         backgroundColor: 'rgba(255, 255, 255, 0.05)',
                         border: '1px solid rgba(255, 255, 255, 0.08)',
                         color: '#A1A1AA',
-                        cursor: isFrozen || availableCents <= 0 ? 'not-allowed' : 'pointer',
+                        cursor:
+                          isSubmitting || isFrozen || !isAuthoritativeWalletVerified || maxWithdrawableCents <= 0
+                            ? 'not-allowed'
+                            : 'pointer',
                       }}
                     >
                       {p.label}
@@ -650,8 +809,9 @@ export const QuickWithdrawModal: React.FC<QuickWithdrawModalProps> = ({
                 step="0.01"
                 min="1"
                 value={amount}
-                disabled={isFrozen || isSubmitting}
+                disabled={isFrozen || isSubmitting || !isAuthoritativeWalletVerified}
                 onChange={(e) => {
+                  invalidatePendingQuote();
                   setAmount(e.target.value);
                   setSubmitError(null);
                 }}
@@ -679,8 +839,9 @@ export const QuickWithdrawModal: React.FC<QuickWithdrawModalProps> = ({
               <input
                 type="text"
                 value={destinationAddress}
-                disabled={isFrozen || isSubmitting}
+                disabled={isFrozen || isSubmitting || !isAuthoritativeWalletVerified}
                 onChange={(e) => {
+                  invalidatePendingQuote();
                   setDestinationAddress(e.target.value);
                   setSubmitError(null);
                 }}
@@ -708,8 +869,11 @@ export const QuickWithdrawModal: React.FC<QuickWithdrawModalProps> = ({
                 <input
                   type="text"
                   value={accountHolder}
-                  disabled={isFrozen || isSubmitting}
-                  onChange={(e) => setAccountHolder(e.target.value)}
+                  disabled={isFrozen || isSubmitting || !isAuthoritativeWalletVerified}
+                  onChange={(e) => {
+                    invalidatePendingQuote();
+                    setAccountHolder(e.target.value);
+                  }}
                   placeholder="Account holder full name"
                   style={{
                     width: '100%',
@@ -754,17 +918,17 @@ export const QuickWithdrawModal: React.FC<QuickWithdrawModalProps> = ({
 
               <button
                 type="submit"
-                disabled={isSubmitting || isFrozen}
+                disabled={isSubmitting || isFrozen || !isAuthoritativeWalletVerified}
                 style={{
                   flex: 1,
                   padding: '0.65rem 1.25rem',
                   borderRadius: '8px',
-                  backgroundColor: isFrozen ? 'rgba(255, 255, 255, 0.08)' : '#D6A600',
-                  color: isFrozen ? '#71717A' : '#0B0C10',
+                  backgroundColor: isFrozen || !isAuthoritativeWalletVerified ? 'rgba(255, 255, 255, 0.08)' : '#D6A600',
+                  color: isFrozen || !isAuthoritativeWalletVerified ? '#71717A' : '#0B0C10',
                   border: 'none',
                   fontSize: '0.86rem',
                   fontWeight: 800,
-                  cursor: isSubmitting || isFrozen ? 'not-allowed' : 'pointer',
+                  cursor: isSubmitting || isFrozen || !isAuthoritativeWalletVerified ? 'not-allowed' : 'pointer',
                 }}
               >
                 {isSubmitting ? 'Requesting Quote...' : 'Get Official Quote'}

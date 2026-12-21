@@ -1,7 +1,9 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { ArrowLeft, ArrowRight, Copy, Check, UploadCloud, FileText, X } from 'lucide-react';
+import { useAuth } from '../../../hooks/useAuth';
 import { OfficialBankDetailsData, RatesAndPoliciesData, IrtQuoteData } from '../../../types/wallet';
 import { fetchIrtQuote, uploadReceiptFile } from '../../../services/wallet';
+import { IdentityRequestTracker } from '../../../utils/userStateGuard';
 
 export interface CardToCardFormData {
   amountUsd: string;
@@ -16,6 +18,7 @@ export interface CardToCardFormData {
 }
 
 interface CardToCardDepositFormProps {
+  userId?: string | null;
   bankDetails: OfficialBankDetailsData;
   ratesAndPolicies: RatesAndPoliciesData;
   initialData: CardToCardFormData;
@@ -24,76 +27,97 @@ interface CardToCardDepositFormProps {
 }
 
 export const CardToCardDepositForm: React.FC<CardToCardDepositFormProps> = ({
+  userId,
   bankDetails,
   ratesAndPolicies: _ratesAndPolicies,
   initialData,
   onBack,
   onContinue,
 }) => {
+  const { user, status } = useAuth();
+  const currentUserId = userId !== undefined ? userId : status === 'authenticated' ? user?.discordId ?? null : null;
+
+  const trackerRef = useRef(new IdentityRequestTracker());
+  if (trackerRef.current.getActiveUser() !== currentUserId) {
+    trackerRef.current.setActiveUser(currentUserId);
+  }
+
   const [formData, setFormData] = useState<CardToCardFormData>(initialData);
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [copiedCard, setCopiedCard] = useState(false);
   const [uploadingReceipt, setUploadingReceipt] = useState(false);
   const [loadingQuote, setLoadingQuote] = useState(false);
   const [quoteError, setQuoteError] = useState<string | null>(null);
-  const quoteGenRef = React.useRef(0);
-  const quoteAbortRef = React.useRef<AbortController | null>(null);
 
   // Quick preset USD buttons
   const presets = ['25', '50', '100', '250', '500', '1000'];
 
   const isBankConfigured = Boolean(bankDetails?.isConfigured && bankDetails?.cardNumber?.trim());
 
-  const requestAuthoritativeQuote = React.useCallback(async (usdStr: string) => {
-    const parsedUsd = parseFloat(usdStr);
-    if (isNaN(parsedUsd) || parsedUsd <= 0) {
-      if (quoteAbortRef.current) {
-        quoteAbortRef.current.abort();
-      }
-      setLoadingQuote(false);
-      setQuoteError(null);
-      setFormData((prev) => ({ ...prev, quote: null }));
-      return;
-    }
-
-    if (quoteAbortRef.current) {
-      quoteAbortRef.current.abort();
-    }
-    const controller = new AbortController();
-    quoteAbortRef.current = controller;
-    const reqGen = ++quoteGenRef.current;
-
-    setLoadingQuote(true);
+  useEffect(() => {
+    trackerRef.current.setActiveUser(currentUserId);
+    setFormData(initialData);
+    setErrors({});
+    setUploadingReceipt(false);
+    setLoadingQuote(false);
     setQuoteError(null);
-    const cents = Math.round(parsedUsd * 100);
-    try {
-      const res = await fetchIrtQuote({ amountCents: cents, signal: controller.signal });
-      if (reqGen !== quoteGenRef.current || controller.signal.aborted) return;
-      if (res && res.success && res.quote && res.quote.quoteHash) {
-        setFormData((prev) => ({ ...prev, quote: res.quote }));
+    return () => {
+      trackerRef.current.invalidateAll();
+    };
+  }, [currentUserId]);
+
+  const requestAuthoritativeQuote = React.useCallback(
+    async (usdStr: string) => {
+      if (!currentUserId) {
+        trackerRef.current.invalidate('card-quote');
+        setLoadingQuote(false);
         setQuoteError(null);
-      } else {
         setFormData((prev) => ({ ...prev, quote: null }));
-        setQuoteError(res?.error || 'Unable to obtain an authoritative IRT quote.');
-      }
-    } catch (err: unknown) {
-      if (
-        (err instanceof Error && err.name === 'AbortError') ||
-        reqGen !== quoteGenRef.current ||
-        controller.signal.aborted
-      ) {
         return;
       }
-      setFormData((prev) => ({ ...prev, quote: null }));
-      setQuoteError(
-        err instanceof Error ? err.message : 'Authoritative IRT quote service is unavailable.'
-      );
-    } finally {
-      if (reqGen === quoteGenRef.current && !controller.signal.aborted) {
+
+      const parsedUsd = parseFloat(usdStr);
+      if (isNaN(parsedUsd) || parsedUsd <= 0) {
+        trackerRef.current.invalidate('card-quote');
         setLoadingQuote(false);
+        setQuoteError(null);
+        setFormData((prev) => ({ ...prev, quote: null }));
+        return;
       }
-    }
-  }, []);
+
+      const req = trackerRef.current.begin('card-quote', currentUserId);
+      setLoadingQuote(true);
+      setQuoteError(null);
+      const cents = Math.round(parsedUsd * 100);
+      try {
+        const res = await fetchIrtQuote({ amountCents: cents, signal: req.signal });
+        if (!trackerRef.current.isCurrent('card-quote', req.generation, req.expectedUserId)) return;
+        if (res && res.success && res.quote && res.quote.quoteHash) {
+          setFormData((prev) => ({ ...prev, quote: res.quote }));
+          setQuoteError(null);
+        } else {
+          setFormData((prev) => ({ ...prev, quote: null }));
+          setQuoteError(res?.error || 'Unable to obtain an authoritative IRT quote.');
+        }
+      } catch (err: unknown) {
+        if (
+          (err instanceof Error && err.name === 'AbortError') ||
+          !trackerRef.current.isCurrent('card-quote', req.generation, req.expectedUserId)
+        ) {
+          return;
+        }
+        setFormData((prev) => ({ ...prev, quote: null }));
+        setQuoteError(
+          err instanceof Error ? err.message : 'Authoritative IRT quote service is unavailable.'
+        );
+      } finally {
+        if (trackerRef.current.isCurrent('card-quote', req.generation, req.expectedUserId)) {
+          setLoadingQuote(false);
+        }
+      }
+    },
+    [currentUserId]
+  );
 
   // Calculate live authoritative exchange quote
   useEffect(() => {
@@ -103,9 +127,7 @@ export const CardToCardDepositForm: React.FC<CardToCardDepositFormProps> = ({
 
     return () => {
       clearTimeout(timer);
-      if (quoteAbortRef.current) {
-        quoteAbortRef.current.abort();
-      }
+      trackerRef.current.invalidate('card-quote');
     };
   }, [formData.amountUsd, requestAuthoritativeQuote]);
 
@@ -120,15 +142,19 @@ export const CardToCardDepositForm: React.FC<CardToCardDepositFormProps> = ({
   // Handle receipt image upload (fail-closed: never accept a synthetic local receipt key)
   const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
-    if (!file) return;
+    if (!file || !currentUserId) return;
 
     if (file.size > 5 * 1024 * 1024) {
       setErrors((prev) => ({ ...prev, receipt: 'Receipt file exceeds maximum 5MB size limit.' }));
       return;
     }
 
+    const uploadReq = trackerRef.current.begin('card-receipt-upload', currentUserId);
     const reader = new FileReader();
     reader.onload = async () => {
+      if (!trackerRef.current.isCurrent('card-receipt-upload', uploadReq.generation, uploadReq.expectedUserId)) {
+        return;
+      }
       const base64 = reader.result as string;
       setFormData((prev) => ({
         ...prev,
@@ -140,6 +166,9 @@ export const CardToCardDepositForm: React.FC<CardToCardDepositFormProps> = ({
       setUploadingReceipt(true);
       try {
         const res = await uploadReceiptFile(base64, file.name);
+        if (!trackerRef.current.isCurrent('card-receipt-upload', uploadReq.generation, uploadReq.expectedUserId)) {
+          return;
+        }
         if (res.success && res.fileKey) {
           setFormData((prev) => ({ ...prev, receiptFileKey: res.fileKey }));
           setErrors((prev) => ({ ...prev, receipt: '' }));
@@ -151,13 +180,18 @@ export const CardToCardDepositForm: React.FC<CardToCardDepositFormProps> = ({
           }));
         }
       } catch (err: unknown) {
+        if (!trackerRef.current.isCurrent('card-receipt-upload', uploadReq.generation, uploadReq.expectedUserId)) {
+          return;
+        }
         setFormData((prev) => ({ ...prev, receiptFileKey: null }));
         setErrors((prev) => ({
           ...prev,
           receipt: err instanceof Error ? err.message : 'Receipt upload failed. Please try again.',
         }));
       } finally {
-        setUploadingReceipt(false);
+        if (trackerRef.current.isCurrent('card-receipt-upload', uploadReq.generation, uploadReq.expectedUserId)) {
+          setUploadingReceipt(false);
+        }
       }
     };
     reader.readAsDataURL(file);
