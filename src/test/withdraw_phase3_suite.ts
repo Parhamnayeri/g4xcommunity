@@ -1355,6 +1355,117 @@ async function runWithdrawPhase3Suite() {
       (crCancel.status === 'fulfilled' && crReject.status === 'rejected') ||
       (crCancel.status === 'rejected' && crReject.status === 'fulfilled');
     assert(crExactOne, '100. Concurrent cancel vs reject: atomic CAS ensures funds reversed exactly once with no double credit');
+
+    // آزمون تکرارشونده همروندی لغو و رد (۱۰ دور مستقل با بررسی وضعیت نهایی، موجودی و دفتر کل)
+    let repeatedRaceAllConsistent = true;
+    let repeatedRaceIdempotentConsistent = true;
+    for (let iter = 0; iter < 10; iter++) {
+      const iterQuote = await generateUsdtWithdrawalQuote({
+        boosterId: uTestA,
+        requestedUsdCents: 500,
+        destinationAddress: validBep20,
+      });
+      const iterRecord = await createWithdrawalRequestFromQuote(iterQuote);
+      await confirmAndSubmitWithdrawalRequest(iterRecord.id, uTestA);
+
+      const walletBeforeIter = await getOrCreateWalletV2(uTestA);
+      const [iterCancel, iterReject] =
+        iter % 2 === 0
+          ? await Promise.allSettled([
+              boosterCancelWithdrawal(iterRecord.id, uTestA, `Concurrent cancel iter ${iter}`),
+              adminRejectWithdrawal(iterRecord.id, uAdmin, `Concurrent reject iter ${iter}`),
+            ])
+          : await Promise.allSettled([
+              adminRejectWithdrawal(iterRecord.id, uAdmin, `Concurrent reject iter ${iter}`),
+              boosterCancelWithdrawal(iterRecord.id, uTestA, `Concurrent cancel iter ${iter}`),
+            ]).then(([r, c]) => [c, r] as const);
+
+      const exactOneWinner =
+        (iterCancel.status === 'fulfilled' && iterReject.status === 'rejected') ||
+        (iterCancel.status === 'rejected' && iterReject.status === 'fulfilled');
+
+      const expectedStatus =
+        iterCancel.status === 'fulfilled'
+          ? BoosterWithdrawalStatus.CANCELLED
+          : BoosterWithdrawalStatus.REJECTED;
+
+      const finalReq = await prisma.boosterWithdrawalRequest.findUnique({ where: { id: iterRecord.id } });
+      const walletAfterIter = await getOrCreateWalletV2(uTestA);
+      const reverseLedgerCount = await prisma.ledgerEntryV2.count({
+        where: {
+          withdrawalRequestId: iterRecord.id,
+          entryType: LedgerV2EntryType.WITHDRAWAL_REVERSE,
+        },
+      });
+
+      if (
+        !exactOneWinner ||
+        finalReq?.status !== expectedStatus ||
+        walletAfterIter.availableCents !== walletBeforeIter.availableCents + 500 ||
+        walletAfterIter.reservedCents !== walletBeforeIter.reservedCents - 500 ||
+        walletAfterIter.availableCents < 0 ||
+        walletAfterIter.reservedCents < 0 ||
+        reverseLedgerCount !== 1
+      ) {
+        repeatedRaceAllConsistent = false;
+        break;
+      }
+
+      // بررسی عدم ایجاد استرداد تکراری هنگام تلاش مجدد برنده و ثبات خطای بازنده
+      if (iterCancel.status === 'fulfilled') {
+        const retryCancel = await boosterCancelWithdrawal(iterRecord.id, uTestA, `Retry cancel iter ${iter}`);
+        let loserStillRejected = false;
+        try {
+          await adminRejectWithdrawal(iterRecord.id, uAdmin, `Retry reject iter ${iter}`);
+        } catch (err: any) {
+          loserStillRejected = String(err?.message || '').includes('CANNOT_REJECT_CANCELLED');
+        }
+        const walletAfterRetry = await getOrCreateWalletV2(uTestA);
+        const reverseCountAfterRetry = await prisma.ledgerEntryV2.count({
+          where: { withdrawalRequestId: iterRecord.id, entryType: LedgerV2EntryType.WITHDRAWAL_REVERSE },
+        });
+        if (
+          !retryCancel.alreadyCancelled ||
+          !loserStillRejected ||
+          walletAfterRetry.availableCents !== walletAfterIter.availableCents ||
+          walletAfterRetry.reservedCents !== walletAfterIter.reservedCents ||
+          reverseCountAfterRetry !== 1
+        ) {
+          repeatedRaceIdempotentConsistent = false;
+          break;
+        }
+      } else {
+        const retryReject = await adminRejectWithdrawal(iterRecord.id, uAdmin, `Retry reject iter ${iter}`);
+        let loserStillRejected = false;
+        try {
+          await boosterCancelWithdrawal(iterRecord.id, uTestA, `Retry cancel iter ${iter}`);
+        } catch (err: any) {
+          loserStillRejected = String(err?.message || '').includes('CANNOT_CANCEL_REJECTED');
+        }
+        const walletAfterRetry = await getOrCreateWalletV2(uTestA);
+        const reverseCountAfterRetry = await prisma.ledgerEntryV2.count({
+          where: { withdrawalRequestId: iterRecord.id, entryType: LedgerV2EntryType.WITHDRAWAL_REVERSE },
+        });
+        if (
+          !retryReject.alreadyRejected ||
+          !loserStillRejected ||
+          walletAfterRetry.availableCents !== walletAfterIter.availableCents ||
+          walletAfterRetry.reservedCents !== walletAfterIter.reservedCents ||
+          reverseCountAfterRetry !== 1
+        ) {
+          repeatedRaceIdempotentConsistent = false;
+          break;
+        }
+      }
+    }
+    assert(
+      repeatedRaceAllConsistent,
+      '101. Repeated concurrent cancel vs reject (10x): single winner, exact-once reversal, zero negative balances, 1 ledger reversal'
+    );
+    assert(
+      repeatedRaceIdempotentConsistent,
+      '102. Retries after cancel/reject race remain idempotent for winner and fail deterministically for loser with no duplicate refund'
+    );
   } catch (err) {
     console.error('Unhandled suite error:', err);
     failed++;
