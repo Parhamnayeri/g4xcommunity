@@ -36,13 +36,18 @@ for (const role of ['manager', 'admin', 'owner']) {
     assert(!actions.includes('pay_wallet'));
   });
 }
-check('staff cannot publish, cancel, pay or finally approve', () => {
+check('staff can view diagnostics and assign but cannot publish, cancel, pay or finally approve', () => {
   const actions = orderWorkspaceActions(
     { ...base, boostReleaseTracker: { stage: 'STAFF_REVIEW' } },
     new Set(ROLE_PERMISSIONS.staff),
     true,
   );
-  assert.deepEqual(actions, ['view_diagnostics']);
+  assert(actions.includes('view_diagnostics'));
+  assert(actions.includes('assign'));
+  assert(!actions.includes('publish'));
+  assert(!actions.includes('cancel'));
+  assert(!actions.includes('pay_wallet'));
+  assert(!actions.includes('final_approve'));
 });
 check('unpaid, assigned and terminal orders do not expose publication shortcuts', () => {
   for (const order of [
@@ -130,8 +135,9 @@ api.apiRequest = async () => ({
   games: [{ slug: 'wow_midnight', displayName: 'World of Warcraft Midnight' }],
 });
 const text = (node) => JSON.stringify(node.toJSON());
+const btnText = (el) => (typeof el === 'string' ? el : (el?.children || []).map(btnText).join(''));
 const buttons = (node, label) =>
-  node.root.findAllByType('button').filter((b) => b.children.join('') === label);
+  node.root.findAllByType('button').filter((b) => btnText(b).trim().includes(label) || b.props['aria-label'] === label);
 async function click(node, label) {
   await act(async () => {
     buttons(node, label)[0].props.onClick();
@@ -163,7 +169,8 @@ async function main() {
     assert.equal(listCalls.at(-1).page, 2);
     assert.equal(listCalls.at(-1).search, 'TASK2');
   });
-  await click(renderer, 'Details & actions');
+  await click(renderer, 'Details & Actions');
+  await click(renderer, 'Activity Log');
   check('details use real audit actor and fail closed for unavailable actions', () => {
     assert(text(renderer).includes('Operator'));
     assert.equal(buttons(renderer, 'Publish to Discord').length, 0);
@@ -173,12 +180,14 @@ async function main() {
   operations.fetchOrderDiagnostics = async () => {
     throw new Error('DETAILS_DENIED');
   };
-  await click(renderer, 'Details & actions');
+  await click(renderer, 'Details & Actions');
   check('details failures show an accessible error and retry', () => {
     assert(text(renderer).includes('DETAILS_DENIED'));
     assert.equal(buttons(renderer, 'Retry details').length, 1);
   });
-  await click(renderer, 'Close');
+  await act(async () => {
+    renderer.root.findByProps({ className: 'studio-modal-backdrop workspace-backdrop' }).props.onClick();
+  });
   detail.authorizedActions = ['publish'];
   operations.fetchOrderDiagnostics = async () => ({ order: detail });
   let publishCalls = 0,
@@ -189,7 +198,7 @@ async function main() {
       finishPublish = resolve;
     });
   };
-  await click(renderer, 'Details & actions');
+  await click(renderer, 'Details & Actions');
   await click(renderer, 'Publish to Discord');
   const actionForm = renderer.root.findAllByType('form').at(-1);
   await act(async () => {
@@ -202,15 +211,15 @@ async function main() {
   });
   check('completed mutations refresh the visible lifecycle and show feedback', () => {
     assert(text(renderer).includes('completed for TASK2-42'));
-    assert.equal(buttons(renderer, 'Confirm action').length, 0);
+    assert.equal(buttons(renderer, 'Confirm').length, 0);
   });
   await act(async () => renderer.unmount());
-  roles = ['staff'];
+  roles = ['booster'];
   const before = listCalls.length;
   await act(async () => {
     renderer = create(React.createElement(MemoryRouter, null, React.createElement(OrderManagementWorkspace)));
   });
-  check('staff cannot load the management workspace', () => {
+  check('booster cannot load the management workspace', () => {
     assert(text(renderer).includes('access is required'));
     assert.equal(listCalls.length, before);
   });

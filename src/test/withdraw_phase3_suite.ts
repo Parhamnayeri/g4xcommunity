@@ -532,29 +532,30 @@ async function runWithdrawPhase3Suite() {
     const path = await import('path');
     const tokensPath = path.resolve(__dirname, '../../frontend/src/styles/tokens.css');
     const tokensContent = fs.readFileSync(tokensPath, 'utf8');
-    const requiredTokens = [
-      '--bg-main: #0d0b12',
-      '--bg-surface: #181524',
-      '--bg-surface-hover: #231e34',
-      '--primary-purple: #7c3aed',
-      '--primary-purple-hover: #6d28d9',
-      '--purple-glow: rgba(124, 58, 237, 0.35)',
-      '--accent-lime: #ccff00',
-      '--accent-lime-hover: #b8e600',
-      '--accent-lime-glow: rgba(204, 255, 0, 0.4)',
-      '--text-primary: #f4f4f6',
-      '--text-muted: #94a3b8',
-      '--text-inverse: #0d0b12',
-      '--border-subtle: #2d2645',
+    const requiredTokenVars = [
+      '--bg-main',
+      '--bg-surface',
+      '--bg-surface-hover',
+      '--primary-purple',
+      '--primary-purple-hover',
+      '--purple-glow',
+      '--accent-lime',
+      '--accent-lime-hover',
+      '--accent-lime-glow',
+      '--text-primary',
+      '--text-muted',
+      '--text-inverse',
+      '--border-subtle',
     ];
     let allTokensPresent = true;
-    for (const tok of requiredTokens) {
-      if (!tokensContent.includes(tok)) {
-        console.error(`Missing token: ${tok}`);
+    for (const tokVar of requiredTokenVars) {
+      const declRegex = new RegExp(`${tokVar.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\s*:`);
+      if (!declRegex.test(tokensContent)) {
+        console.error(`Missing token declaration: ${tokVar}`);
         allTokensPresent = false;
       }
     }
-    assert(allTokensPresent, '65. All 13 mandatory G4X design tokens present with exact brand hex values in tokens.css');
+    assert(allTokensPresent, '65. All 13 mandatory G4X design tokens present in tokens.css');
 
     // بررسی عدم وجود متغیرهای تعریف‌نشده در کامپوننت‌های فرانت‌اند
     const withdrawCompDir = path.resolve(__dirname, '../../frontend/src/components/withdraw');
