@@ -755,6 +755,7 @@ export async function adminExecuteManualPayout(
     bankReceiptRef?: string;
     notes?: string;
     secondReviewerId?: string;
+    requireDualAuthorization?: boolean;
     finalPaidAmount?: string | number;
     bscVerificationOptions?: UsdtReconciliationOptions;
     bankSettlementRecord?: {
@@ -774,7 +775,7 @@ export async function adminExecuteManualPayout(
     throw new Error(`UNAUTHORIZED_FINANCIAL_ACTION: ${authReview.reason || authAdjust.reason || 'Insufficient permissions to execute payouts'}`);
   }
 
-  const { externalTxHash, bankReceiptRef, notes, secondReviewerId, bscVerificationOptions, bankSettlementRecord } = options;
+  const { externalTxHash, bankReceiptRef, notes, secondReviewerId, requireDualAuthorization, bscVerificationOptions, bankSettlementRecord } = options;
 
   const request = await prisma.boosterWithdrawalRequest.findUnique({
     where: { id: requestId },
@@ -860,6 +861,7 @@ export async function adminExecuteManualPayout(
       {
         actorId,
         secondReviewerId,
+        requireDualAuthorization,
         settlementRecord: bankSettlementRecord,
       }
     );

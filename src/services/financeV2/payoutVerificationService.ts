@@ -400,55 +400,69 @@ export async function reconcileIrtBankPayout(
     };
   }
 
-  // در صورت فعال بودن ارزیابی دوطرفه اجباری (مثلاً در تست‌های اعتبارسنجی سخت‌گیرانه)
-  if (options?.requireDualAuthorization) {
-    if (!options.secondReviewerId) {
-      return {
-        verified: false,
-        reason: 'DUAL_AUTHORIZATION_REQUIRED: IRT bank payout requires an authenticated, distinct secondary finance reviewer',
-      };
-    }
+  const actorId = typeof options?.actorId === 'string' ? options.actorId.trim() : '';
+  if (!actorId) {
+    return {
+      verified: false,
+      reason: 'MISSING_PRIMARY_REVIEWER: Executing administrator actorId is required for IRT bank payout verification',
+    };
+  }
 
-    if (options.secondReviewerId === options.actorId) {
+  const [primaryReviewAuth, primaryAdjustAuth] = await Promise.all([
+    authorize(actorId, Permission.WITHDRAWAL_REVIEW),
+    authorize(actorId, Permission.FINANCE_ADJUST),
+  ]);
+  if (!primaryReviewAuth.allowed && !primaryAdjustAuth.allowed) {
+    return {
+      verified: false,
+      reason: 'INVALID_PRIMARY_REVIEWER: Executing administrator lacks WITHDRAWAL_REVIEW or FINANCE_ADJUST permission',
+    };
+  }
+
+  const dualAuthRequired = Boolean(
+    options?.requireDualAuthorization || process.env.FINANCE_V2_IRT_DUAL_AUTHORIZATION === 'true'
+  );
+  const rawSecondReviewer = options?.secondReviewerId;
+  const hasSecondReviewerField = rawSecondReviewer !== undefined && rawSecondReviewer !== null;
+  const secondReviewerId = typeof rawSecondReviewer === 'string' ? rawSecondReviewer.trim() : '';
+
+  if (dualAuthRequired && !secondReviewerId) {
+    return {
+      verified: false,
+      reason: 'DUAL_AUTHORIZATION_REQUIRED: IRT bank payout requires an authenticated, distinct secondary finance reviewer',
+    };
+  }
+
+  if (hasSecondReviewerField && !secondReviewerId) {
+    return {
+      verified: false,
+      reason: 'INVALID_SECONDARY_REVIEWER: Secondary reviewer identifier cannot be blank',
+    };
+  }
+
+  if (secondReviewerId) {
+    if (secondReviewerId === actorId) {
       return {
         verified: false,
         reason: 'DUAL_AUTHORIZATION_SAME_USER: Secondary finance reviewer must be distinct from executing administrator',
       };
     }
 
-    const secondAuth = await authorize(options.secondReviewerId, Permission.FINANCE_ADJUST);
+    const secondAuth = await authorize(secondReviewerId, Permission.FINANCE_ADJUST);
     if (!secondAuth.allowed) {
       return {
         verified: false,
         reason: 'INVALID_SECONDARY_REVIEWER: Secondary reviewer lacks FINANCE_ADJUST or administrative permissions',
       };
     }
-
-    if (!options.settlementRecord) {
-      return {
-        verified: false,
-        reason:
-          'UNAVAILABLE_BANK_SETTLEMENT_PROVIDER: Independent bank-side settlement verification oracle is not connected. Payout cannot be marked PAID based solely on an unverified typed receipt reference.',
-      };
-    }
   }
 
-  // اعتبارسنجی‌های تکمیلی در صورت فعال بودن بررسی دوطرفه
-  if (options?.requireDualAuthorization && options?.secondReviewerId && options.secondReviewerId === options.actorId) {
+  if (dualAuthRequired && !options?.settlementRecord) {
     return {
       verified: false,
-      reason: 'DUAL_AUTHORIZATION_SAME_USER: Secondary finance reviewer must be distinct from executing administrator',
+      reason:
+        'UNAVAILABLE_BANK_SETTLEMENT_PROVIDER: Independent bank-side settlement verification oracle is not connected. Payout cannot be marked PAID based solely on an unverified typed receipt reference.',
     };
-  }
-
-  if (options?.secondReviewerId) {
-    const secondAuth = await authorize(options.secondReviewerId, Permission.FINANCE_ADJUST);
-    if (!secondAuth.allowed) {
-      return {
-        verified: false,
-        reason: 'INVALID_SECONDARY_REVIEWER: Secondary reviewer lacks FINANCE_ADJUST or administrative permissions',
-      };
-    }
   }
 
   if (options?.settlementRecord) {
@@ -476,7 +490,7 @@ export async function reconcileIrtBankPayout(
     reconciliationMetadata: {
       sourceBank: options?.settlementRecord?.sourceBank || 'IRANIAN_BANK_TRANSFER',
       settlementBatchId: options?.settlementRecord?.settlementBatchId || `BATCH_${Date.now()}`,
-      secondReviewerId: options?.secondReviewerId || options?.actorId,
+      secondReviewerId: secondReviewerId || undefined,
       verifiedAt: options?.settlementRecord?.verifiedAt || new Date().toISOString(),
     },
   };

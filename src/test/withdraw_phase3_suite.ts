@@ -979,6 +979,132 @@ async function runWithdrawPhase3Suite() {
       '87. For IRT bank payout, valid transaction tracking reference is sufficient for confirmation'
     );
 
+    const irtMissingOptions = await reconcileIrtBankPayout(
+      { id: 1160, destinationAddress: 'IR020170000000109968843003', quotedNetPayoutAmount: '3500000' },
+      'TRACK-12345678'
+    );
+    assert(
+      irtMissingOptions.verified === false && Boolean(irtMissingOptions.reason?.includes('MISSING_PRIMARY_REVIEWER')),
+      '87b. Missing reconciliation options fails closed without bypassing reviewer validation'
+    );
+
+    const irtUnauthorizedPrimary = await reconcileIrtBankPayout(
+      { id: 1161, destinationAddress: 'IR020170000000109968843003', quotedNetPayoutAmount: '3500000' },
+      'TRACK-12345678',
+      { actorId: uTestA }
+    );
+    assert(
+      irtUnauthorizedPrimary.verified === false && Boolean(irtUnauthorizedPrimary.reason?.includes('INVALID_PRIMARY_REVIEWER')),
+      '87c. Unauthorized primary reviewer rejected during IRT reconciliation'
+    );
+
+    const prevDualAuthEnv = process.env.FINANCE_V2_IRT_DUAL_AUTHORIZATION;
+    process.env.FINANCE_V2_IRT_DUAL_AUTHORIZATION = 'true';
+    try {
+      const irtEnvBypassAttempt = await reconcileIrtBankPayout(
+        { id: 1162, destinationAddress: 'IR020170000000109968843003', quotedNetPayoutAmount: '3500000' },
+        'TRACK-12345678',
+        { actorId: uAdmin, allowSingleReviewer: true }
+      );
+      assert(
+        irtEnvBypassAttempt.verified === false && Boolean(irtEnvBypassAttempt.reason?.includes('DUAL_AUTHORIZATION_REQUIRED')),
+        '87d. Env-enforced dual authorization cannot be bypassed by omitting requireDualAuthorization or setting allowSingleReviewer'
+      );
+
+      const irtEnvDualValid = await reconcileIrtBankPayout(
+        { id: 1163, destinationAddress: 'IR020170000000109968843003', quotedNetPayoutAmount: '3500000' },
+        'TRACK-12345678',
+        {
+          actorId: uAdmin,
+          secondReviewerId: uAdmin2,
+          settlementRecord: {
+            verifiedAt: new Date(),
+            settlementBatchId: 'BATCH-2026-002',
+            sourceBank: 'BANK_MELLAT',
+            verifiedAmountIrt: 3500000,
+            destinationIban: 'IR020170000000109968843003',
+          },
+        }
+      );
+      assert(
+        irtEnvDualValid.verified === true,
+        '87e. Two independent authorized reviewers succeed when dual authorization is policy-enforced'
+      );
+    } finally {
+      if (prevDualAuthEnv === undefined) {
+        delete process.env.FINANCE_V2_IRT_DUAL_AUTHORIZATION;
+      } else {
+        process.env.FINANCE_V2_IRT_DUAL_AUTHORIZATION = prevDualAuthEnv;
+      }
+    }
+
+    // تایید عدم تغییر مالی یا وضعیت پس از رد بررسی دوطرفه در تسویه واقعی
+    const prevLiveCreditEnv = process.env.FINANCE_V2_LIVE_CREDITS_ENABLED;
+    process.env.FINANCE_V2_LIVE_CREDITS_ENABLED = 'true';
+    try {
+      await creditAvailableCents(uTestA, 2500, LedgerV2EntryType.AVAILABLE_RELEASE, {
+        entryRef: `CREDIT_IRT_GUARD_${Date.now()}`,
+        description: 'Temporary balance for IRT dual-auth mutation guard test',
+        createdBy: uAdmin,
+      });
+    } finally {
+      if (prevLiveCreditEnv === undefined) {
+        delete process.env.FINANCE_V2_LIVE_CREDITS_ENABLED;
+      } else {
+        process.env.FINANCE_V2_LIVE_CREDITS_ENABLED = prevLiveCreditEnv;
+      }
+    }
+    const irtGuardQuoteRes = await authA.agent
+      .post('/api/withdrawals/quote')
+      .set('x-csrf-token', authA.csrfToken)
+      .send({
+        payoutMethod: 'IRT_BANK',
+        requestedUsdCents: 2500,
+        destinationAddress: validIban,
+        destinationAccountHolder: 'Alpha Tester',
+      });
+    assert(irtGuardQuoteRes.status === 200 && irtGuardQuoteRes.body.success, '87f-setup. IRT withdrawal quoted for mutation guard');
+    const irtGuardId = irtGuardQuoteRes.body.quote.id;
+    const irtGuardConfirm = await authA.agent
+      .post('/api/withdrawals/confirm')
+      .set('x-csrf-token', authA.csrfToken)
+      .send({ requestId: irtGuardId });
+    assert(irtGuardConfirm.status === 200 && irtGuardConfirm.body.success, '87f-confirm. IRT withdrawal reserved for mutation guard');
+
+    const walletBeforeBlockedIrt = await prisma.walletV2.findUnique({ where: { userId: uTestA } });
+    const prevLivePayoutEnv = process.env.FINANCE_V2_LIVE_PAYOUTS_ENABLED;
+    process.env.FINANCE_V2_LIVE_PAYOUTS_ENABLED = 'true';
+    let sameReviewerPayoutRejected = false;
+    try {
+      await adminExecuteManualPayout(irtGuardId, uAdmin, {
+        bankReceiptRef: 'TRACK-GUARD-9999',
+        secondReviewerId: uAdmin,
+      });
+    } catch (err: any) {
+      sameReviewerPayoutRejected = String(err?.message || '').includes('DUAL_AUTHORIZATION_SAME_USER');
+    } finally {
+      if (prevLivePayoutEnv === undefined) {
+        delete process.env.FINANCE_V2_LIVE_PAYOUTS_ENABLED;
+      } else {
+        process.env.FINANCE_V2_LIVE_PAYOUTS_ENABLED = prevLivePayoutEnv;
+      }
+    }
+    const walletAfterBlockedIrt = await prisma.walletV2.findUnique({ where: { userId: uTestA } });
+    const reqAfterBlockedIrt = await prisma.boosterWithdrawalRequest.findUnique({ where: { id: irtGuardId } });
+    const settleLedgerCount = await prisma.ledgerEntryV2.count({
+      where: { withdrawalRequestId: irtGuardId, entryType: LedgerV2EntryType.WITHDRAWAL_SETTLE },
+    });
+    assert(sameReviewerPayoutRejected, '87f. adminExecuteManualPayout rejects IRT payout with identical second reviewer');
+    assert(
+      reqAfterBlockedIrt?.status === BoosterWithdrawalStatus.UNDER_ADMIN_REVIEW &&
+        walletAfterBlockedIrt?.availableCents === walletBeforeBlockedIrt?.availableCents &&
+        walletAfterBlockedIrt?.reservedCents === walletBeforeBlockedIrt?.reservedCents &&
+        walletAfterBlockedIrt?.paidCents === walletBeforeBlockedIrt?.paidCents &&
+        settleLedgerCount === 0,
+      '87g. Failed dual-reviewer check preserves balances/ledger without PAID settlement'
+    );
+    await boosterCancelWithdrawal(irtGuardId, uTestA, 'Cleanup IRT mutation guard test');
+
     // ─── ۲۷. امنیت امضای پیش‌فاکتور (WITHDRAWAL_QUOTE_SIGNING_SECRET) ─────────
     const originalSecret = process.env.WITHDRAWAL_QUOTE_SIGNING_SECRET;
 
