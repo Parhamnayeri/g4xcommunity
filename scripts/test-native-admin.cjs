@@ -79,7 +79,8 @@ async function main() {
   });
   check('details expose supported review actions and protected KYC navigation', () => {
     assert(text(r).includes('Experienced'));
-    assert(text(r).includes('/management/kyc'));
+    assert(text(r).includes('/KYCreview'));
+    assert(!text(r).includes('/management/kyc'));
     assert(text(r).includes('Reviewer notes'));
   });
   await act(async () => {
@@ -102,7 +103,7 @@ async function main() {
   r = await mount(GamesWorkspace);
   check('empty game registry remains usable', () => {
     assert(text(r).includes('No matching games'));
-    assert(text(r).includes('Create game'));
+    assert(text(r).includes('Create New Game') || text(r).includes('Create Game'));
   });
   await act(async () => r.unmount());
   respond = async () => ({ games: [null] });
@@ -147,7 +148,7 @@ async function main() {
   r = await mount(GamesWorkspace);
   check('staff cannot render privileged registry forms', () => {
     assert(text(r).includes('access required'));
-    assert(!text(r).includes('Save game'));
+    assert(!text(r).includes('Save game') && !text(r).includes('Create Game'));
   });
   await act(async () => r.unmount());
   roles = ['manager'];

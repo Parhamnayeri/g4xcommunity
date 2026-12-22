@@ -591,6 +591,19 @@ async function main() {
     assert(frozenQuoteDisabled, 'Frozen wallet must disable Quick Withdrawal submission');
     await prisma.walletV2.update({ where: { userId: SYNTHETIC_USERS.BOOSTER }, data: { isFrozen: false } });
 
+    // Verify insufficient balance rejection in QuickWithdrawModal
+    await cdp.navigateAndWait(`${baseUrl}/dashboard`, 900);
+    await cdp.clickButton('Withdraw');
+    await cdp.waitForText('Available to Withdraw:');
+    await cdp.setInputValue(`document.querySelector('input[type="number"]')`, '500.00');
+    await cdp.setInputValue(`document.querySelector('input[placeholder="0x..."]')`, validBep20);
+    await cdp.clickButton('Get Official Quote');
+    await cdp.waitForText('exceeds available balance');
+    const overBalanceQuote = await prisma.boosterWithdrawalRequest.findFirst({
+      where: { boosterId: SYNTHETIC_USERS.BOOSTER, requestedUsdCents: 50000 },
+    });
+    assert(!overBalanceQuote, 'Insufficient balance must NOT create any withdrawal quote in DB');
+
     // Verify wallet overview API 503 fail-closed + Retry recovery
     await cdp.navigateAndWait(`${baseUrl}/dashboard`, 900);
     await cdp.evaluate(`
@@ -978,11 +991,24 @@ async function main() {
     assert(!(await cdp.evaluate<string>('document.body.innerText')).includes('Pending KYC Queue'), 'Unverified user must NOT access KYC review queue');
 
     await logoutBrowser();
+    await loginAs('owner');
+    const spaRefreshRoutes = ['/dashboard', '/wallet', '/withdraw', '/exchange', '/exchange/dashboard', '/KYCreview', '/owner?tab=finance'];
+    for (const spaRoute of spaRefreshRoutes) {
+      await cdp.navigateAndWait(`${baseUrl}${spaRoute}`, 500);
+      await cdp.evaluate('window.location.reload()');
+      await cdp.waitUntilSettled(600);
+      const bodyLen = await cdp.evaluate<number>('document.body.innerText.trim().length');
+      assert(bodyLen > 40, `SPA route refresh at ${spaRoute} must render application content`);
+    }
+
+    await logoutBrowser();
     await loginAs('advertiser');
     await cdp.navigateAndWait(`${baseUrl}/dashboard`, 800);
     const viewports: Array<[number, number]> = [
       [1920, 1080],
+      [1536, 864],
       [1440, 900],
+      [1366, 768],
       [1280, 720],
       [1024, 768],
       [768, 1024],
@@ -1000,7 +1026,7 @@ async function main() {
     assert.equal(uncaughtErrors.length, 0, `Uncaught JS exceptions detected: ${uncaughtErrors.join('; ')}`);
     assert.equal(server5xxErrors.length, 0, `HTTP 5xx responses detected: ${server5xxErrors.join('; ')}`);
 
-    console.log(`\n✅ TASK-005.2 COMPLETE BROWSER & FINANCIAL E2E VERIFICATION PASSED! Screenshots saved to: ${screenshotDir}\n`);
+    console.log(`\n✅ TASK-005.4 COMPLETE BROWSER & FINANCIAL E2E VERIFICATION PASSED! Screenshots saved to: ${screenshotDir}\n`);
   } finally {
     setCustomNowPaymentsService(null);
     if (cdp) await cdp.close().catch(() => {});

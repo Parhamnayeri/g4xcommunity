@@ -528,18 +528,27 @@ async function runAcceptanceSuite() {
       if (!quote.quoteHash || quote.quoteHash.length < 32) {
         throw new Error('Quote hash missing or invalid');
       }
-      if (quote.netUsdCents !== 4960) {
-        throw new Error(`Expected netUsdCents 4960, got ${quote.netUsdCents}`);
+      if (quote.fixedFeeUsdCents !== 30) {
+        throw new Error(`Expected fixedFeeUsdCents 30 ($0.30 authoritative policy), got ${quote.fixedFeeUsdCents}`);
+      }
+      if (quote.netUsdCents !== 4970) {
+        throw new Error(`Expected netUsdCents 4970, got ${quote.netUsdCents}`);
       }
 
       // 1. Create draft quote record
       const draftRecord = await createWithdrawalRequestFromQuote(quote);
       createdWithdrawalId = draftRecord.id;
+      if (draftRecord.fixedFeeUsdCents !== 30 || draftRecord.netUsdCents !== 4970) {
+        throw new Error(`Persisted withdrawal draft mismatch: fee=${draftRecord.fixedFeeUsdCents}, net=${draftRecord.netUsdCents}`);
+      }
 
       // 2. Confirm and submit
       const confirmResult = await confirmAndSubmitWithdrawalRequest(createdWithdrawalId, SYNTH_BOOSTER_ID);
       if (confirmResult.request.status !== 'RESERVED') {
         throw new Error(`Expected status RESERVED, got ${confirmResult.request.status}`);
+      }
+      if (confirmResult.request.netUsdCents !== 4970) {
+        throw new Error(`Confirmed withdrawal netUsdCents mismatch: got ${confirmResult.request.netUsdCents}`);
       }
     });
 

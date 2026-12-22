@@ -17,6 +17,7 @@
 import prisma from '../database/db';
 import crypto from 'crypto';
 import {
+  Prisma,
   ExchangeTrade,
   ExchangePayment,
   ExchangeEscrow,
@@ -361,164 +362,335 @@ export async function getTradeCheckoutSummary(
  * METHOD A: Pay trade directly using central G4X Wallet.
  * Atomically locks funds from available balance into reserved balance and creates escrow.
  */
+async function runExchangeTxWithRetry<T>(
+  operation: (tx: Prisma.TransactionClient) => Promise<T>,
+  maxAttempts = 5
+): Promise<T> {
+  let attempt = 0;
+  while (true) {
+    try {
+      return await prisma.$transaction((tx) => operation(tx), {
+        timeout: 15000,
+        maxWait: 10000,
+      });
+    } catch (err: any) {
+      const code = String(err?.code || '');
+      const msg = String(err?.message || '').toLowerCase();
+      const isTransientLock =
+        code === 'P2034' ||
+        msg.includes('sqlite_busy') ||
+        msg.includes('database is locked') ||
+        msg.includes('write conflict') ||
+        msg.includes('deadlock');
+      attempt += 1;
+      if (!isTransientLock || attempt >= maxAttempts) {
+        throw err;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 10 * attempt));
+    }
+  }
+}
+
+/**
+ * Determines whether a trade's WALLET escrow reservation also debited the legacy Wallet row.
+ * Defaults to true when historical events lack explicit metadata so legacy-only escrows still release cleanly.
+ */
+export async function wasLegacyWalletDebitedForTrade(
+  tx: Prisma.TransactionClient,
+  tradeId: string
+): Promise<boolean> {
+  const paymentEvent = await tx.exchangeTradeEvent.findFirst({
+    where: {
+      tradeId,
+      eventType: 'STATUS_CHANGED',
+      toStatus: 'PAYMENT_CONFIRMED',
+    },
+    orderBy: { createdAt: 'desc' },
+    select: { metadataJson: true },
+  });
+
+  if (!paymentEvent?.metadataJson) {
+    return true;
+  }
+
+  try {
+    const parsed = JSON.parse(paymentEvent.metadataJson);
+    if (typeof parsed?.legacyWalletDebited === 'boolean') {
+      return parsed.legacyWalletDebited;
+    }
+  } catch {
+    // Ignore non-JSON metadata and preserve default legacy check
+  }
+
+  return true;
+}
+
+/**
+ * Safely releases/refunds buyer escrow reservations across Wallet and WalletV2 without underflowing legacy balances.
+ */
+export async function releaseBuyerWalletEscrowReservation(
+  tx: Prisma.TransactionClient,
+  params: {
+    tradeId: string;
+    buyerUserId: string;
+    decrementCents: number;
+    refundCents: number;
+  }
+): Promise<void> {
+  const { tradeId, buyerUserId, decrementCents, refundCents } = params;
+  const legacyDebited = await wasLegacyWalletDebitedForTrade(tx, tradeId);
+
+  if (legacyDebited && (decrementCents > 0 || refundCents > 0)) {
+    const legacyWallet = await tx.wallet.findUnique({ where: { userId: buyerUserId } });
+    if (legacyWallet && legacyWallet.reservedBalance >= decrementCents) {
+      await tx.wallet.updateMany({
+        where: {
+          userId: buyerUserId,
+          reservedBalance: { gte: decrementCents },
+        },
+        data: {
+          ...(refundCents > 0 ? { balanceUsd: { increment: refundCents } } : {}),
+          ...(decrementCents > 0 ? { reservedBalance: { decrement: decrementCents } } : {}),
+        },
+      });
+    }
+  }
+
+  const walletV2 = await tx.walletV2.findUnique({ where: { userId: buyerUserId } });
+  if (walletV2 && walletV2.reservedCents >= decrementCents) {
+    await tx.walletV2.updateMany({
+      where: {
+        userId: buyerUserId,
+        reservedCents: { gte: decrementCents },
+      },
+      data: {
+        ...(refundCents > 0 ? { availableCents: { increment: refundCents } } : {}),
+        ...(decrementCents > 0 ? { reservedCents: { decrement: decrementCents } } : {}),
+      },
+    });
+  }
+}
+
 export async function payTradeWithWallet(
   tradeId: string,
   buyerUserId: string
 ): Promise<{ payment: ExchangePayment; escrow: ExchangeEscrow; trade: ExchangeTrade }> {
-  // 1. Interactive Transaction for Balance Locking & Escrow Creation
-  const result = await prisma.$transaction(
-    async (tx) => {
-      const trade = await tx.exchangeTrade.findUnique({
-        where: { id: tradeId },
+  // 1. Interactive Transaction for Atomic Trade CAS, Balance Locking & Escrow Creation
+  const result = await runExchangeTxWithRetry(async (tx) => {
+    const trade = await tx.exchangeTrade.findUnique({
+      where: { id: tradeId },
+    });
+
+    if (!trade) {
+      throw new TradeValidationError('Trade not found', 404);
+    }
+
+    if (trade.buyerUserId !== buyerUserId) {
+      throw new TradeValidationError('Unauthorized: You are not the buyer of this trade', 403);
+    }
+
+    if (trade.status !== 'AWAITING_PAYMENT') {
+      throw new TradeValidationError(
+        `Trade is not awaiting payment. Current status: ${trade.status}`,
+        400
+      );
+    }
+
+    const totalPayableCents = trade.buyerTotalPayableCents;
+    if (!Number.isSafeInteger(totalPayableCents) || totalPayableCents <= 0) {
+      throw new TradeValidationError('INVALID_PAYABLE_AMOUNT: Trade payable amount must be a positive integer', 400);
+    }
+
+    const existingEscrow = await tx.exchangeEscrow.findUnique({
+      where: { tradeId: trade.id },
+    });
+    if (existingEscrow) {
+      throw new TradeValidationError('TRADE_ALREADY_PAID: Escrow already exists for this trade', 400);
+    }
+
+    // Check buyer wallets
+    const [wallet, walletV2] = await Promise.all([
+      tx.wallet.findUnique({ where: { userId: buyerUserId } }),
+      tx.walletV2.findUnique({ where: { userId: buyerUserId } }),
+    ]);
+
+    if (!wallet && !walletV2) {
+      throw new TradeValidationError('Buyer wallet not found', 400);
+    }
+
+    if (wallet?.isFrozen || walletV2?.isFrozen) {
+      throw new TradeValidationError('WALLET_FROZEN: Your wallet is frozen. Payment cannot proceed.', 403);
+    }
+
+    // Atomic CAS on trade state before mutating balances to serialize competing attempts cleanly
+    const tradeCas = await tx.exchangeTrade.updateMany({
+      where: {
+        id: trade.id,
+        buyerUserId,
+        status: 'AWAITING_PAYMENT',
+      },
+      data: {
+        status: 'PAYMENT_CONFIRMED',
+      },
+    });
+    if (tradeCas.count === 0) {
+      const latestTrade = await tx.exchangeTrade.findUnique({ where: { id: trade.id } });
+      throw new TradeValidationError(
+        `Trade is not awaiting payment. Current status: ${latestTrade?.status || 'UNKNOWN'}`,
+        400
+      );
+    }
+
+    let legacyWalletDebited = false;
+    if (walletV2) {
+      // WalletV2 is authoritative when present
+      if (walletV2.availableCents < totalPayableCents) {
+        throw new TradeValidationError(
+          `INSUFFICIENT_FUNDS: Available balance ($${(walletV2.availableCents / 100).toFixed(2)}) is less than total payable ($${(totalPayableCents / 100).toFixed(2)})`,
+          400
+        );
+      }
+
+      const w2Debit = await tx.walletV2.updateMany({
+        where: {
+          userId: buyerUserId,
+          isFrozen: false,
+          availableCents: { gte: totalPayableCents },
+        },
+        data: {
+          availableCents: { decrement: totalPayableCents },
+          reservedCents: { increment: totalPayableCents },
+        },
       });
-
-      if (!trade) {
-        throw new TradeValidationError('Trade not found', 404);
+      if (w2Debit.count === 0) {
+        throw new TradeValidationError('INSUFFICIENT_FUNDS: Unable to reserve WalletV2 balance concurrently', 400);
       }
 
-      if (trade.buyerUserId !== buyerUserId) {
-        throw new TradeValidationError('Unauthorized: You are not the buyer of this trade', 403);
+      // Mirror legacy Wallet debit only when legacy Wallet exists and holds sufficient non-negative balanceUsd
+      if (wallet && wallet.balanceUsd >= totalPayableCents) {
+        const legacyDebit = await tx.wallet.updateMany({
+          where: {
+            userId: buyerUserId,
+            isFrozen: false,
+            balanceUsd: { gte: totalPayableCents },
+          },
+          data: {
+            balanceUsd: { decrement: totalPayableCents },
+            reservedBalance: { increment: totalPayableCents },
+          },
+        });
+        legacyWalletDebited = legacyDebit.count > 0;
       }
-
-      if (trade.status !== 'AWAITING_PAYMENT') {
+    } else if (wallet) {
+      // Legacy-only wallet fallback without synthesizing a missing WalletV2 record
+      const legacyAvailableCents =
+        wallet.balanceUsd - (wallet.reservedBalance || 0) - (wallet.frozenBalance || 0);
+      if (legacyAvailableCents < totalPayableCents || wallet.balanceUsd < totalPayableCents) {
         throw new TradeValidationError(
-          `Trade is not awaiting payment. Current status: ${trade.status}`,
+          `INSUFFICIENT_FUNDS: Available balance ($${(Math.max(0, legacyAvailableCents) / 100).toFixed(2)}) is less than total payable ($${(totalPayableCents / 100).toFixed(2)})`,
           400
         );
       }
 
-      const totalPayableCents = trade.buyerTotalPayableCents;
-
-      // Check existing buyer wallet
-      const [wallet, walletV2] = await Promise.all([
-        tx.wallet.findUnique({ where: { userId: buyerUserId } }),
-        tx.walletV2.findUnique({ where: { userId: buyerUserId } }),
-      ]);
-
-      if (!wallet) {
-        throw new TradeValidationError('Buyer wallet not found', 400);
-      }
-
-      if (wallet.isFrozen || (walletV2 && walletV2.isFrozen)) {
-        throw new TradeValidationError('WALLET_FROZEN: Your wallet is frozen. Payment cannot proceed.', 403);
-      }
-
-      const availableBalance = walletV2
-        ? walletV2.availableCents
-        : wallet.balanceUsd - (wallet.reservedBalance || 0) - (wallet.frozenBalance || 0);
-
-      if (availableBalance < totalPayableCents) {
-        throw new TradeValidationError(
-          `INSUFFICIENT_FUNDS: Available balance ($${(availableBalance / 100).toFixed(2)}) is less than total payable ($${(totalPayableCents / 100).toFixed(2)})`,
-          400
-        );
-      }
-
-      // 2. Atomic Wallet Mutation: Decrement available, increment reserved
-      await tx.wallet.update({
-        where: { userId: buyerUserId },
+      const legacyDebit = await tx.wallet.updateMany({
+        where: {
+          userId: buyerUserId,
+          isFrozen: false,
+          balanceUsd: { gte: totalPayableCents },
+        },
         data: {
           balanceUsd: { decrement: totalPayableCents },
           reservedBalance: { increment: totalPayableCents },
         },
       });
-
-      if (walletV2) {
-        await tx.walletV2.update({
-          where: { userId: buyerUserId },
-          data: {
-            availableCents: { decrement: totalPayableCents },
-            reservedCents: { increment: totalPayableCents },
-          },
-        });
+      if (legacyDebit.count === 0) {
+        throw new TradeValidationError('INSUFFICIENT_FUNDS: Unable to reserve legacy Wallet balance concurrently', 400);
       }
+      legacyWalletDebited = true;
+    }
 
-      // 3. Immutable Ledger Entry
-      const txRef = `TX_EXCHANGE_ESCROW_RESERVE_${Date.now()}_${Math.random().toString(36).substring(2, 7).toUpperCase()}`;
-      await tx.ledgerTransaction.create({
-        data: {
-          transactionRef: txRef,
-          userId: buyerUserId,
-          currency: 'USD',
-          amountMinor: totalPayableCents,
-          entryType: 'escrow_lock',
-          status: 'posted',
-          createdBy: buyerUserId,
-        },
-      });
+    // 3. Immutable Ledger Entry
+    const txRef = `TX_EXCHANGE_ESCROW_RESERVE_${Date.now()}_${Math.random().toString(36).substring(2, 7).toUpperCase()}`;
+    await tx.ledgerTransaction.create({
+      data: {
+        transactionRef: txRef,
+        userId: buyerUserId,
+        currency: 'USD',
+        amountMinor: totalPayableCents,
+        entryType: 'escrow_lock',
+        status: 'posted',
+        createdBy: buyerUserId,
+      },
+    });
 
-      // 4. Create Confirmed ExchangePayment
-      const paymentCode = await generateNextPaymentCode(tx);
-      const payment = await tx.exchangePayment.create({
-        data: {
+    // 4. Create Confirmed ExchangePayment
+    const paymentCode = await generateNextPaymentCode(tx);
+    const payment = await tx.exchangePayment.create({
+      data: {
+        paymentCode,
+        tradeId: trade.id,
+        buyerUserId: trade.buyerUserId,
+        buyerDiscordId: trade.buyerDiscordId,
+        method: 'WALLET',
+        baseAmountCents: trade.grossValueCents,
+        buyerFeeCents: trade.buyerFeeCents,
+        paymentProcessingFeeCents: 0,
+        networkFeeCents: 0,
+        totalPayableCents,
+        status: 'CONFIRMED',
+        confirmedAt: new Date(),
+        confirmedByDiscordId: buyerUserId,
+        ledgerTransactionId: txRef,
+      },
+    });
+
+    // 5. Create Active Escrow Record
+    const escrow = await tx.exchangeEscrow.create({
+      data: {
+        tradeId: trade.id,
+        paymentId: payment.id,
+        buyerUserId: trade.buyerUserId,
+        sellerUserId: trade.sellerUserId,
+        fundingSource: 'WALLET',
+        reservedAmountCents: totalPayableCents,
+        tradeGrossCents: trade.grossValueCents,
+        buyerFeeCents: trade.buyerFeeCents,
+        sellerFeeCents: trade.sellerFeeCents,
+        netSellerCents: trade.netSellerCents,
+        status: 'RESERVED',
+        reserveLedgerId: txRef,
+      },
+    });
+
+    // 6. Fetch Updated Trade Record
+    const updatedTrade = await tx.exchangeTrade.findUniqueOrThrow({
+      where: { id: trade.id },
+    });
+
+    // 7. Record Trade Event
+    await tx.exchangeTradeEvent.create({
+      data: {
+        tradeId: trade.id,
+        eventType: 'STATUS_CHANGED',
+        actorUserId: buyerUserId,
+        actorDiscordId: trade.buyerDiscordId,
+        actorRole: 'BUYER',
+        fromStatus: 'AWAITING_PAYMENT',
+        toStatus: 'PAYMENT_CONFIRMED',
+        note: `Payment confirmed via G4X Wallet ($${(totalPayableCents / 100).toFixed(2)} USD). Funds secured in Escrow.`,
+        metadataJson: JSON.stringify({
           paymentCode,
-          tradeId: trade.id,
-          buyerUserId: trade.buyerUserId,
-          buyerDiscordId: trade.buyerDiscordId,
-          method: 'WALLET',
-          baseAmountCents: trade.grossValueCents,
-          buyerFeeCents: trade.buyerFeeCents,
-          paymentProcessingFeeCents: 0,
-          networkFeeCents: 0,
-          totalPayableCents,
-          status: 'CONFIRMED',
-          confirmedAt: new Date(),
-          confirmedByDiscordId: buyerUserId,
-          ledgerTransactionId: txRef,
-        },
-      });
-
-      // 5. Create Active Escrow Record
-      const escrow = await tx.exchangeEscrow.create({
-        data: {
-          tradeId: trade.id,
           paymentId: payment.id,
-          buyerUserId: trade.buyerUserId,
-          sellerUserId: trade.sellerUserId,
-          fundingSource: 'WALLET',
-          reservedAmountCents: totalPayableCents,
-          tradeGrossCents: trade.grossValueCents,
-          buyerFeeCents: trade.buyerFeeCents,
-          sellerFeeCents: trade.sellerFeeCents,
-          netSellerCents: trade.netSellerCents,
-          status: 'RESERVED',
-          reserveLedgerId: txRef,
-        },
-      });
+          method: 'WALLET',
+          totalPayableCents,
+          ledgerRef: txRef,
+          legacyWalletDebited,
+        }),
+      },
+    });
 
-      // 6. Transition Trade Status -> PAYMENT_CONFIRMED
-      const updatedTrade = await tx.exchangeTrade.update({
-        where: { id: trade.id },
-        data: {
-          status: 'PAYMENT_CONFIRMED',
-        },
-      });
-
-      // 7. Record Trade Event
-      await tx.exchangeTradeEvent.create({
-        data: {
-          tradeId: trade.id,
-          eventType: 'STATUS_CHANGED',
-          actorUserId: buyerUserId,
-          actorDiscordId: trade.buyerDiscordId,
-          actorRole: 'BUYER',
-          fromStatus: 'AWAITING_PAYMENT',
-          toStatus: 'PAYMENT_CONFIRMED',
-          note: `Payment confirmed via G4X Wallet ($${(totalPayableCents / 100).toFixed(2)} USD). Funds secured in Escrow.`,
-          metadataJson: JSON.stringify({
-            paymentCode,
-            paymentId: payment.id,
-            method: 'WALLET',
-            totalPayableCents,
-            ledgerRef: txRef,
-          }),
-        },
-      });
-
-      return { payment, escrow, trade: updatedTrade };
-    },
-    { timeout: 15000, maxWait: 10000 }
-  );
+    return { payment, escrow, trade: updatedTrade };
+  });
 
   // Outside interactive transaction: log audit entry
   try {
@@ -1294,43 +1466,52 @@ export async function cancelExchangeTradeWithEscrowCheck(params: {
       async (tx) => {
         const txRef = `TX_EXCHANGE_ESCROW_REFUND_${Date.now()}_${Math.random().toString(36).substring(2, 7).toUpperCase()}`;
 
+        // 0. Atomic Escrow CAS Guard: ensure RESERVED -> REFUNDED executes at most once
+        const escrowCas = await tx.exchangeEscrow.updateMany({
+          where: { id: escrow.id, status: 'RESERVED' },
+          data: {
+            status: 'REFUNDED',
+            refundedAt: new Date(),
+            refundedAmountCents: refundAmountCents,
+            resolutionLedgerId: txRef,
+            resolutionNote: reason?.trim() || 'Trade cancelled by administration; funds refunded.',
+          },
+        });
+        if (escrowCas.count === 0) {
+          throw new TradeValidationError('Escrow has already been released or refunded.', 409);
+        }
+
         // 1. Refund Central Wallet
         if (escrow.fundingSource === 'WALLET') {
-          // Revert: increment balanceUsd, decrement reservedBalance
-          await tx.wallet.update({
-            where: { userId: trade.buyerUserId },
-            data: {
-              balanceUsd: { increment: refundAmountCents },
-              reservedBalance: { decrement: refundAmountCents },
-            },
+          await releaseBuyerWalletEscrowReservation(tx, {
+            tradeId: trade.id,
+            buyerUserId: trade.buyerUserId,
+            decrementCents: refundAmountCents,
+            refundCents: refundAmountCents,
           });
-
-          const w2 = await tx.walletV2.findUnique({ where: { userId: trade.buyerUserId } });
-          if (w2) {
-            await tx.walletV2.update({
+        } else {
+          // Funding came from Crypto / Bank: credit buyer's central wallet available balance
+          const [legacyWallet, w2] = await Promise.all([
+            tx.wallet.findUnique({ where: { userId: trade.buyerUserId } }),
+            tx.walletV2.findUnique({ where: { userId: trade.buyerUserId } }),
+          ]);
+          if (legacyWallet) {
+            await tx.wallet.update({
               where: { userId: trade.buyerUserId },
+              data: { balanceUsd: { increment: refundAmountCents } },
+            });
+          } else if (!w2) {
+            await tx.wallet.create({
               data: {
-                availableCents: { increment: refundAmountCents },
-                reservedCents: { decrement: refundAmountCents },
+                userId: trade.buyerUserId,
+                balanceUsd: refundAmountCents,
               },
             });
           }
-        } else {
-          // Funding came from Crypto / Bank: credit buyer's central wallet available balance
-          await tx.wallet.update({
-            where: { userId: trade.buyerUserId },
-            data: {
-              balanceUsd: { increment: refundAmountCents },
-            },
-          });
-
-          const w2 = await tx.walletV2.findUnique({ where: { userId: trade.buyerUserId } });
           if (w2) {
             await tx.walletV2.update({
               where: { userId: trade.buyerUserId },
-              data: {
-                availableCents: { increment: refundAmountCents },
-              },
+              data: { availableCents: { increment: refundAmountCents } },
             });
           }
         }
@@ -1345,18 +1526,6 @@ export async function cancelExchangeTradeWithEscrowCheck(params: {
             entryType: 'refund',
             status: 'posted',
             createdBy: actorUserId,
-          },
-        });
-
-        // 3. Mark Escrow REFUNDED
-        await tx.exchangeEscrow.update({
-          where: { id: escrow.id },
-          data: {
-            status: 'REFUNDED',
-            refundedAt: new Date(),
-            refundedAmountCents: refundAmountCents,
-            resolutionLedgerId: txRef,
-            resolutionNote: reason?.trim() || 'Trade cancelled by administration; funds refunded.',
           },
         });
 

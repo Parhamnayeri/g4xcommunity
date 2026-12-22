@@ -175,11 +175,17 @@ async function runWalletPhase5Suite() {
     const unauthRes = await request(app).get('/api/wallet/overview');
     assert.strictEqual(unauthRes.status, 401, '1.1 Unauthenticated request must return 401 Unauthorized');
 
-    // 1.2 Booster-only user receives 403 ACCESS_DENIED
+    // 1.2 Booster-only user can view unified wallet overview (user.canDeposit === false) but is denied deposit actions (403 DEPOSIT_LOCKED_FOR_BOOSTER)
     const boosterClient = await createAuthenticatedAgent(userBoosterOnly);
     const boosterRes = await boosterClient.agent.get('/api/wallet/overview');
-    assert.strictEqual(boosterRes.status, 403, '1.2 Booster-only user must be rejected with 403');
-    assert.strictEqual(boosterRes.body.error, 'ACCESS_DENIED', '1.2 Error code must be ACCESS_DENIED');
+    assert.strictEqual(boosterRes.status, 200, '1.2 Booster-only user can inspect unified wallet overview (200 OK)');
+    assert.strictEqual(boosterRes.body.user?.canDeposit, false, '1.2 Booster-only user capability user.canDeposit must be false');
+    const boosterDepositRes = await boosterClient.agent
+      .post('/api/wallet/deposits/irt')
+      .set('x-csrf-token', boosterClient.csrfToken)
+      .send({ amountToman: 100000 });
+    assert.strictEqual(boosterDepositRes.status, 403, '1.2b Booster-only deposit submission must be rejected with 403');
+    assert.strictEqual(boosterDepositRes.body.error, 'DEPOSIT_LOCKED_FOR_BOOSTER', '1.2b Error code must be DEPOSIT_LOCKED_FOR_BOOSTER');
 
     // 1.3 Advertiser succeeds (200)
     const advClient = await createAuthenticatedAgent(userAdvertiser);
