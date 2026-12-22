@@ -87,8 +87,12 @@ async function main() {
     (await manager.agent.get('/api/management/applications').query({ startDate: 'invalid' })).status === 400,
   );
   check(
-    'admin cannot request advertiser queue',
-    (await admin.agent.get('/api/management/applications').query({ category: 'advertiser' })).status === 403,
+    'admin can request advertiser queue per ADVERTISER_APPLICATION_REVIEW permission',
+    (await admin.agent.get('/api/management/applications').query({ category: 'advertiser' })).status === 200,
+  );
+  check(
+    'staff cannot request advertiser queue',
+    (await staff.agent.get('/api/management/applications').query({ category: 'advertiser' })).status === 403,
   );
   const detail = await admin.agent.get(`/api/management/applications/${application.id}`);
   check(
@@ -145,10 +149,11 @@ async function main() {
     });
     const securePath = `/api/management/kyc/applications/${pilot.id}/documents/identityDoc`;
     check('staff cannot access KYC identity bytes', (await staff.agent.get(securePath)).status === 403);
-    check('manager without admin role cannot access KYC identity bytes', (await manager.agent.get(securePath)).status === 403);
+    check('booster cannot access KYC identity bytes', (await booster.agent.get(securePath)).status === 403);
     check(
-      'authorized KYC reviewer (admin) can access bound document',
-      (await admin.agent.get(securePath)).status === 200,
+      'authorized KYC reviewers (manager, admin) can access bound document',
+      (await manager.agent.get(securePath)).status === 200 &&
+        (await admin.agent.get(securePath)).status === 200,
     );
     fs.unlinkSync(docPath);
     let symlinkCreated = false;

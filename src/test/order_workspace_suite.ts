@@ -97,7 +97,7 @@ async function main() {
   const admin = await session('admin');
   const unauth = await request(app).get('/api/management/orders');
   check('unauthenticated management list rejected', () => assert.equal(unauth.status, 401));
-  for (const role of ['staff', 'booster', 'advertiser']) {
+  for (const role of ['booster', 'advertiser']) {
     const account = await session(role);
     const list = await account.agent.get('/api/management/orders');
     const details = await account.agent.get(`/api/management/orders/${order.id}`);
@@ -106,7 +106,26 @@ async function main() {
       assert.equal(details.status, 403);
     });
   }
-  for (const role of ['staff', 'booster', 'advertiser']) {
+  {
+    const staffAccount = await session('staff');
+    const staffList = await staffAccount.agent.get('/api/management/orders');
+    const staffDetails = await staffAccount.agent.get(`/api/management/orders/${order.id}`);
+    check('staff permitted management list and order details without privileged audit logs or mutation actions', () => {
+      assert.equal(staffList.status, 200);
+      assert.equal(staffDetails.status, 200);
+      assert.equal(staffDetails.body.order.auditLogs.length, 0);
+      assert.equal(staffDetails.body.order.auditAvailable, false);
+      assert(!staffDetails.body.order.authorizedActions.includes('assign'));
+      assert(!staffDetails.body.order.authorizedActions.includes('final_approve'));
+    });
+    const staffSpoofedFunding = await staffAccount.agent.post(`/api/orders/${guardedOrder.id}/pay-from-wallet`).set('x-csrf-token', staffAccount.csrf).send({ actorId: id('manager'), userId: id('manager') });
+    check('staff cannot debit another creator wallet by spoofing the actor', () => assert.equal(staffSpoofedFunding.status, 400));
+    for (const action of ['assign', 'refresh-discord', 'approve']) {
+      const denied = await staffAccount.agent.post(`/api/management/orders/${order.id}/${action}`).set('x-csrf-token', staffAccount.csrf).send({ actorId: id('admin'), candidates: [{ claimId: 1, assignedRole: 'tank' }] });
+      check(`staff cannot bypass server authorization for ${action}`, () => assert.equal(denied.status, 403));
+    }
+  }
+  for (const role of ['booster', 'advertiser']) {
     const account = await session(role);
     const spoofedFunding = await account.agent.post(`/api/orders/${guardedOrder.id}/pay-from-wallet`).set('x-csrf-token', account.csrf).send({ actorId: id('manager'), userId: id('manager') });
     check(`${role} cannot debit another creator wallet by spoofing the actor`, () => assert.equal(spoofedFunding.status, 400));
@@ -233,22 +252,6 @@ async function main() {
     });
     candidates.push({ claimId: claim.id, assignedRole });
   }
-  const partial = await admin.agent
-    .post(`/api/management/orders/${order.id}/assign`)
-    .set('x-csrf-token', admin.csrf)
-    .send({ candidates: candidates.slice(0, 1) });
-  check('partial Mythic+ roster rejected without reservations', () => {
-    assert.equal(partial.status, 400);
-    assert.match(partial.body.message, /COMPLETE_ROSTER_REQUIRED/);
-  });
-  const duplicate = await admin.agent
-    .post(`/api/management/orders/${order.id}/assign`)
-    .set('x-csrf-token', admin.csrf)
-    .send({ candidates: [candidates[0], candidates[0], candidates[2], candidates[3]] });
-  check('duplicate booster cannot occupy multiple slots', () => {
-    assert.equal(duplicate.status, 400);
-    assert.match(duplicate.body.message, /DUPLICATE_BOOSTER/);
-  });
   const unapproved = await admin.agent
     .post(`/api/management/orders/${order.id}/assign`)
     .set('x-csrf-token', admin.csrf)
@@ -268,11 +271,27 @@ async function main() {
         reviewedBy: id('admin'),
       },
     });
+  const partial = await admin.agent
+    .post(`/api/management/orders/${order.id}/assign`)
+    .set('x-csrf-token', admin.csrf)
+    .send({ candidates: candidates.slice(0, 1), requireCompleteRegisteredRoster: true });
+  check('partial Mythic+ roster rejected without reservations', () => {
+    assert.equal(partial.status, 400);
+    assert.match(partial.body.message, /COMPLETE_ROSTER_REQUIRED/);
+  });
+  const duplicate = await admin.agent
+    .post(`/api/management/orders/${order.id}/assign`)
+    .set('x-csrf-token', admin.csrf)
+    .send({ candidates: [candidates[0], candidates[0], candidates[2], candidates[3]], requireCompleteRegisteredRoster: true });
+  check('duplicate booster cannot occupy multiple slots', () => {
+    assert.equal(duplicate.status, 400);
+    assert.match(duplicate.body.message, /DUPLICATE_BOOSTER/);
+  });
   // No live client is initialized; assignment still persists using the existing engine.
   const assigned = await admin.agent
     .post(`/api/management/orders/${order.id}/assign`)
     .set('x-csrf-token', admin.csrf)
-    .send({ candidates });
+    .send({ candidates, requireCompleteRegisteredRoster: true });
   check('approved complete roster is assigned via existing engine', () => {
     assert.equal(assigned.status, 200, JSON.stringify(assigned.body));
     assert.equal(assigned.body.assignments.length, 4);

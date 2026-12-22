@@ -14,8 +14,15 @@ const path = require('node:path');
     const result = await require('@prisma/config').loadConfigFromFile({ configRoot: directory });
     assert(!result.error, JSON.stringify(result.error));
     assert.equal(result.config.schema, schema);
-    console.log('PASS Prisma 6 loads explicit configuration with deepmerge 8');
+    const effectPkg = require('effect/package.json');
+    const [eMaj, eMin, ePatch] = effectPkg.version.split('.').map(Number);
+    assert(eMaj === 3 && (eMin > 22 || (eMin === 22 && ePatch >= 1)), `Expected patched effect >=3.22.1 <4.0.0, got ${effectPkg.version}`);
+    console.log(`PASS Prisma 6 loads explicit configuration with deepmerge 8 and patched effect ${effectPkg.version}`);
   } finally { fs.rmSync(directory, { recursive: true }); }
+  const wsPkg = require('ws/package.json');
+  const [wMaj, wMin] = wsPkg.version.split('.').map(Number);
+  assert(wMaj === 8 && wMin >= 23, `Expected patched ws >=8.23.0 <9.0.0, got ${wsPkg.version}`);
+  console.log(`PASS discord.js @discordjs/ws resolves patched ws ${wsPkg.version}`);
   // node-cron 3 uses only uuid.v4(). Keep its scheduler major and callback API unchanged.
   const cron = require('node-cron');
   assert(cron.validate('*/5 * * * *'));

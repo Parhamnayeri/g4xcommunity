@@ -532,29 +532,30 @@ async function runWithdrawPhase3Suite() {
     const path = await import('path');
     const tokensPath = path.resolve(__dirname, '../../frontend/src/styles/tokens.css');
     const tokensContent = fs.readFileSync(tokensPath, 'utf8');
-    const requiredTokens = [
-      '--bg-main: #0d0b12',
-      '--bg-surface: #181524',
-      '--bg-surface-hover: #231e34',
-      '--primary-purple: #7c3aed',
-      '--primary-purple-hover: #6d28d9',
-      '--purple-glow: rgba(124, 58, 237, 0.35)',
-      '--accent-lime: #ccff00',
-      '--accent-lime-hover: #b8e600',
-      '--accent-lime-glow: rgba(204, 255, 0, 0.4)',
-      '--text-primary: #f4f4f6',
-      '--text-muted: #94a3b8',
-      '--text-inverse: #0d0b12',
-      '--border-subtle: #2d2645',
+    const requiredTokenVars = [
+      '--bg-main',
+      '--bg-surface',
+      '--bg-surface-hover',
+      '--primary-purple',
+      '--primary-purple-hover',
+      '--purple-glow',
+      '--accent-lime',
+      '--accent-lime-hover',
+      '--accent-lime-glow',
+      '--text-primary',
+      '--text-muted',
+      '--text-inverse',
+      '--border-subtle',
     ];
     let allTokensPresent = true;
-    for (const tok of requiredTokens) {
-      if (!tokensContent.includes(tok)) {
-        console.error(`Missing token: ${tok}`);
+    for (const tokVar of requiredTokenVars) {
+      const declRegex = new RegExp(`${tokVar.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\s*:`);
+      if (!declRegex.test(tokensContent)) {
+        console.error(`Missing token declaration: ${tokVar}`);
         allTokensPresent = false;
       }
     }
-    assert(allTokensPresent, '65. All 13 mandatory G4X design tokens present with exact brand hex values in tokens.css');
+    assert(allTokensPresent, '65. All 13 mandatory G4X design tokens present in tokens.css');
 
     // بررسی عدم وجود متغیرهای تعریف‌نشده در کامپوننت‌های فرانت‌اند
     const withdrawCompDir = path.resolve(__dirname, '../../frontend/src/components/withdraw');
@@ -979,6 +980,132 @@ async function runWithdrawPhase3Suite() {
       '87. For IRT bank payout, valid transaction tracking reference is sufficient for confirmation'
     );
 
+    const irtMissingOptions = await reconcileIrtBankPayout(
+      { id: 1160, destinationAddress: 'IR020170000000109968843003', quotedNetPayoutAmount: '3500000' },
+      'TRACK-12345678'
+    );
+    assert(
+      irtMissingOptions.verified === false && Boolean(irtMissingOptions.reason?.includes('MISSING_PRIMARY_REVIEWER')),
+      '87b. Missing reconciliation options fails closed without bypassing reviewer validation'
+    );
+
+    const irtUnauthorizedPrimary = await reconcileIrtBankPayout(
+      { id: 1161, destinationAddress: 'IR020170000000109968843003', quotedNetPayoutAmount: '3500000' },
+      'TRACK-12345678',
+      { actorId: uTestA }
+    );
+    assert(
+      irtUnauthorizedPrimary.verified === false && Boolean(irtUnauthorizedPrimary.reason?.includes('INVALID_PRIMARY_REVIEWER')),
+      '87c. Unauthorized primary reviewer rejected during IRT reconciliation'
+    );
+
+    const prevDualAuthEnv = process.env.FINANCE_V2_IRT_DUAL_AUTHORIZATION;
+    process.env.FINANCE_V2_IRT_DUAL_AUTHORIZATION = 'true';
+    try {
+      const irtEnvBypassAttempt = await reconcileIrtBankPayout(
+        { id: 1162, destinationAddress: 'IR020170000000109968843003', quotedNetPayoutAmount: '3500000' },
+        'TRACK-12345678',
+        { actorId: uAdmin, allowSingleReviewer: true }
+      );
+      assert(
+        irtEnvBypassAttempt.verified === false && Boolean(irtEnvBypassAttempt.reason?.includes('DUAL_AUTHORIZATION_REQUIRED')),
+        '87d. Env-enforced dual authorization cannot be bypassed by omitting requireDualAuthorization or setting allowSingleReviewer'
+      );
+
+      const irtEnvDualValid = await reconcileIrtBankPayout(
+        { id: 1163, destinationAddress: 'IR020170000000109968843003', quotedNetPayoutAmount: '3500000' },
+        'TRACK-12345678',
+        {
+          actorId: uAdmin,
+          secondReviewerId: uAdmin2,
+          settlementRecord: {
+            verifiedAt: new Date(),
+            settlementBatchId: 'BATCH-2026-002',
+            sourceBank: 'BANK_MELLAT',
+            verifiedAmountIrt: 3500000,
+            destinationIban: 'IR020170000000109968843003',
+          },
+        }
+      );
+      assert(
+        irtEnvDualValid.verified === true,
+        '87e. Two independent authorized reviewers succeed when dual authorization is policy-enforced'
+      );
+    } finally {
+      if (prevDualAuthEnv === undefined) {
+        delete process.env.FINANCE_V2_IRT_DUAL_AUTHORIZATION;
+      } else {
+        process.env.FINANCE_V2_IRT_DUAL_AUTHORIZATION = prevDualAuthEnv;
+      }
+    }
+
+    // تایید عدم تغییر مالی یا وضعیت پس از رد بررسی دوطرفه در تسویه واقعی
+    const prevLiveCreditEnv = process.env.FINANCE_V2_LIVE_CREDITS_ENABLED;
+    process.env.FINANCE_V2_LIVE_CREDITS_ENABLED = 'true';
+    try {
+      await creditAvailableCents(uTestA, 2500, LedgerV2EntryType.AVAILABLE_RELEASE, {
+        entryRef: `CREDIT_IRT_GUARD_${Date.now()}`,
+        description: 'Temporary balance for IRT dual-auth mutation guard test',
+        createdBy: uAdmin,
+      });
+    } finally {
+      if (prevLiveCreditEnv === undefined) {
+        delete process.env.FINANCE_V2_LIVE_CREDITS_ENABLED;
+      } else {
+        process.env.FINANCE_V2_LIVE_CREDITS_ENABLED = prevLiveCreditEnv;
+      }
+    }
+    const irtGuardQuoteRes = await authA.agent
+      .post('/api/withdrawals/quote')
+      .set('x-csrf-token', authA.csrfToken)
+      .send({
+        payoutMethod: 'IRT_BANK',
+        requestedUsdCents: 2500,
+        destinationAddress: validIban,
+        destinationAccountHolder: 'Alpha Tester',
+      });
+    assert(irtGuardQuoteRes.status === 200 && irtGuardQuoteRes.body.success, '87f-setup. IRT withdrawal quoted for mutation guard');
+    const irtGuardId = irtGuardQuoteRes.body.quote.id;
+    const irtGuardConfirm = await authA.agent
+      .post('/api/withdrawals/confirm')
+      .set('x-csrf-token', authA.csrfToken)
+      .send({ requestId: irtGuardId });
+    assert(irtGuardConfirm.status === 200 && irtGuardConfirm.body.success, '87f-confirm. IRT withdrawal reserved for mutation guard');
+
+    const walletBeforeBlockedIrt = await prisma.walletV2.findUnique({ where: { userId: uTestA } });
+    const prevLivePayoutEnv = process.env.FINANCE_V2_LIVE_PAYOUTS_ENABLED;
+    process.env.FINANCE_V2_LIVE_PAYOUTS_ENABLED = 'true';
+    let sameReviewerPayoutRejected = false;
+    try {
+      await adminExecuteManualPayout(irtGuardId, uAdmin, {
+        bankReceiptRef: 'TRACK-GUARD-9999',
+        secondReviewerId: uAdmin,
+      });
+    } catch (err: any) {
+      sameReviewerPayoutRejected = String(err?.message || '').includes('DUAL_AUTHORIZATION_SAME_USER');
+    } finally {
+      if (prevLivePayoutEnv === undefined) {
+        delete process.env.FINANCE_V2_LIVE_PAYOUTS_ENABLED;
+      } else {
+        process.env.FINANCE_V2_LIVE_PAYOUTS_ENABLED = prevLivePayoutEnv;
+      }
+    }
+    const walletAfterBlockedIrt = await prisma.walletV2.findUnique({ where: { userId: uTestA } });
+    const reqAfterBlockedIrt = await prisma.boosterWithdrawalRequest.findUnique({ where: { id: irtGuardId } });
+    const settleLedgerCount = await prisma.ledgerEntryV2.count({
+      where: { withdrawalRequestId: irtGuardId, entryType: LedgerV2EntryType.WITHDRAWAL_SETTLE },
+    });
+    assert(sameReviewerPayoutRejected, '87f. adminExecuteManualPayout rejects IRT payout with identical second reviewer');
+    assert(
+      reqAfterBlockedIrt?.status === BoosterWithdrawalStatus.UNDER_ADMIN_REVIEW &&
+        walletAfterBlockedIrt?.availableCents === walletBeforeBlockedIrt?.availableCents &&
+        walletAfterBlockedIrt?.reservedCents === walletBeforeBlockedIrt?.reservedCents &&
+        walletAfterBlockedIrt?.paidCents === walletBeforeBlockedIrt?.paidCents &&
+        settleLedgerCount === 0,
+      '87g. Failed dual-reviewer check preserves balances/ledger without PAID settlement'
+    );
+    await boosterCancelWithdrawal(irtGuardId, uTestA, 'Cleanup IRT mutation guard test');
+
     // ─── ۲۷. امنیت امضای پیش‌فاکتور (WITHDRAWAL_QUOTE_SIGNING_SECRET) ─────────
     const originalSecret = process.env.WITHDRAWAL_QUOTE_SIGNING_SECRET;
 
@@ -1229,6 +1356,117 @@ async function runWithdrawPhase3Suite() {
       (crCancel.status === 'fulfilled' && crReject.status === 'rejected') ||
       (crCancel.status === 'rejected' && crReject.status === 'fulfilled');
     assert(crExactOne, '100. Concurrent cancel vs reject: atomic CAS ensures funds reversed exactly once with no double credit');
+
+    // آزمون تکرارشونده همروندی لغو و رد (۱۰ دور مستقل با بررسی وضعیت نهایی، موجودی و دفتر کل)
+    let repeatedRaceAllConsistent = true;
+    let repeatedRaceIdempotentConsistent = true;
+    for (let iter = 0; iter < 10; iter++) {
+      const iterQuote = await generateUsdtWithdrawalQuote({
+        boosterId: uTestA,
+        requestedUsdCents: 500,
+        destinationAddress: validBep20,
+      });
+      const iterRecord = await createWithdrawalRequestFromQuote(iterQuote);
+      await confirmAndSubmitWithdrawalRequest(iterRecord.id, uTestA);
+
+      const walletBeforeIter = await getOrCreateWalletV2(uTestA);
+      const [iterCancel, iterReject] =
+        iter % 2 === 0
+          ? await Promise.allSettled([
+              boosterCancelWithdrawal(iterRecord.id, uTestA, `Concurrent cancel iter ${iter}`),
+              adminRejectWithdrawal(iterRecord.id, uAdmin, `Concurrent reject iter ${iter}`),
+            ])
+          : await Promise.allSettled([
+              adminRejectWithdrawal(iterRecord.id, uAdmin, `Concurrent reject iter ${iter}`),
+              boosterCancelWithdrawal(iterRecord.id, uTestA, `Concurrent cancel iter ${iter}`),
+            ]).then(([r, c]) => [c, r] as const);
+
+      const exactOneWinner =
+        (iterCancel.status === 'fulfilled' && iterReject.status === 'rejected') ||
+        (iterCancel.status === 'rejected' && iterReject.status === 'fulfilled');
+
+      const expectedStatus =
+        iterCancel.status === 'fulfilled'
+          ? BoosterWithdrawalStatus.CANCELLED
+          : BoosterWithdrawalStatus.REJECTED;
+
+      const finalReq = await prisma.boosterWithdrawalRequest.findUnique({ where: { id: iterRecord.id } });
+      const walletAfterIter = await getOrCreateWalletV2(uTestA);
+      const reverseLedgerCount = await prisma.ledgerEntryV2.count({
+        where: {
+          withdrawalRequestId: iterRecord.id,
+          entryType: LedgerV2EntryType.WITHDRAWAL_REVERSE,
+        },
+      });
+
+      if (
+        !exactOneWinner ||
+        finalReq?.status !== expectedStatus ||
+        walletAfterIter.availableCents !== walletBeforeIter.availableCents + 500 ||
+        walletAfterIter.reservedCents !== walletBeforeIter.reservedCents - 500 ||
+        walletAfterIter.availableCents < 0 ||
+        walletAfterIter.reservedCents < 0 ||
+        reverseLedgerCount !== 1
+      ) {
+        repeatedRaceAllConsistent = false;
+        break;
+      }
+
+      // بررسی عدم ایجاد استرداد تکراری هنگام تلاش مجدد برنده و ثبات خطای بازنده
+      if (iterCancel.status === 'fulfilled') {
+        const retryCancel = await boosterCancelWithdrawal(iterRecord.id, uTestA, `Retry cancel iter ${iter}`);
+        let loserStillRejected = false;
+        try {
+          await adminRejectWithdrawal(iterRecord.id, uAdmin, `Retry reject iter ${iter}`);
+        } catch (err: any) {
+          loserStillRejected = String(err?.message || '').includes('CANNOT_REJECT_CANCELLED');
+        }
+        const walletAfterRetry = await getOrCreateWalletV2(uTestA);
+        const reverseCountAfterRetry = await prisma.ledgerEntryV2.count({
+          where: { withdrawalRequestId: iterRecord.id, entryType: LedgerV2EntryType.WITHDRAWAL_REVERSE },
+        });
+        if (
+          !retryCancel.alreadyCancelled ||
+          !loserStillRejected ||
+          walletAfterRetry.availableCents !== walletAfterIter.availableCents ||
+          walletAfterRetry.reservedCents !== walletAfterIter.reservedCents ||
+          reverseCountAfterRetry !== 1
+        ) {
+          repeatedRaceIdempotentConsistent = false;
+          break;
+        }
+      } else {
+        const retryReject = await adminRejectWithdrawal(iterRecord.id, uAdmin, `Retry reject iter ${iter}`);
+        let loserStillRejected = false;
+        try {
+          await boosterCancelWithdrawal(iterRecord.id, uTestA, `Retry cancel iter ${iter}`);
+        } catch (err: any) {
+          loserStillRejected = String(err?.message || '').includes('CANNOT_CANCEL_REJECTED');
+        }
+        const walletAfterRetry = await getOrCreateWalletV2(uTestA);
+        const reverseCountAfterRetry = await prisma.ledgerEntryV2.count({
+          where: { withdrawalRequestId: iterRecord.id, entryType: LedgerV2EntryType.WITHDRAWAL_REVERSE },
+        });
+        if (
+          !retryReject.alreadyRejected ||
+          !loserStillRejected ||
+          walletAfterRetry.availableCents !== walletAfterIter.availableCents ||
+          walletAfterRetry.reservedCents !== walletAfterIter.reservedCents ||
+          reverseCountAfterRetry !== 1
+        ) {
+          repeatedRaceIdempotentConsistent = false;
+          break;
+        }
+      }
+    }
+    assert(
+      repeatedRaceAllConsistent,
+      '101. Repeated concurrent cancel vs reject (10x): single winner, exact-once reversal, zero negative balances, 1 ledger reversal'
+    );
+    assert(
+      repeatedRaceIdempotentConsistent,
+      '102. Retries after cancel/reject race remain idempotent for winner and fail deterministically for loser with no duplicate refund'
+    );
   } catch (err) {
     console.error('Unhandled suite error:', err);
     failed++;

@@ -25,6 +25,7 @@
  *  ۴. پرداخت قطعی منوط به ثبت شناسه تراکنش (TxHash) یا فیش معتبر بانکی و ممیزی کامل دفاتر کل.
  */
 
+import { Prisma } from '@prisma/client';
 import prisma from '../../database/db';
 import crypto from 'crypto';
 import { authorize } from '../authorizationService';
@@ -755,6 +756,7 @@ export async function adminExecuteManualPayout(
     bankReceiptRef?: string;
     notes?: string;
     secondReviewerId?: string;
+    requireDualAuthorization?: boolean;
     finalPaidAmount?: string | number;
     bscVerificationOptions?: UsdtReconciliationOptions;
     bankSettlementRecord?: {
@@ -774,7 +776,7 @@ export async function adminExecuteManualPayout(
     throw new Error(`UNAUTHORIZED_FINANCIAL_ACTION: ${authReview.reason || authAdjust.reason || 'Insufficient permissions to execute payouts'}`);
   }
 
-  const { externalTxHash, bankReceiptRef, notes, secondReviewerId, bscVerificationOptions, bankSettlementRecord } = options;
+  const { externalTxHash, bankReceiptRef, notes, secondReviewerId, requireDualAuthorization, bscVerificationOptions, bankSettlementRecord } = options;
 
   const request = await prisma.boosterWithdrawalRequest.findUnique({
     where: { id: requestId },
@@ -860,6 +862,7 @@ export async function adminExecuteManualPayout(
       {
         actorId,
         secondReviewerId,
+        requireDualAuthorization,
         settlementRecord: bankSettlementRecord,
       }
     );
@@ -1156,6 +1159,32 @@ export async function adminApproveWithdrawalForProcessing(
   });
 }
 
+async function runWithdrawalTxWithRetry<T>(
+  operation: (tx: Prisma.TransactionClient) => Promise<T>,
+  maxAttempts = 5
+): Promise<T> {
+  let attempt = 0;
+  while (true) {
+    try {
+      return await prisma.$transaction((tx) => operation(tx));
+    } catch (err: any) {
+      const code = String(err?.code || '');
+      const msg = String(err?.message || '').toLowerCase();
+      const isTransientLock =
+        code === 'P2034' ||
+        msg.includes('sqlite_busy') ||
+        msg.includes('database is locked') ||
+        msg.includes('write conflict') ||
+        msg.includes('deadlock');
+      attempt += 1;
+      if (!isTransientLock || attempt >= maxAttempts) {
+        throw err;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 10 * attempt));
+    }
+  }
+}
+
 /**
  * ۷. رد درخواست برداشت توسط ادمین و استرداد وجوه به موجودی در دسترس (Admin Reject)
  */
@@ -1173,7 +1202,7 @@ export async function adminRejectWithdrawal(
     ? rejectionReason.trim()
     : 'Cancelled by owner';
 
-  return await prisma.$transaction(async (tx) => {
+  return await runWithdrawalTxWithRetry(async (tx) => {
     const request = await tx.boosterWithdrawalRequest.findUnique({
       where: { id: requestId },
     });
@@ -1186,19 +1215,39 @@ export async function adminRejectWithdrawal(
       throw new Error('CANNOT_REJECT_PAID: Cannot reject a withdrawal that has already been paid out');
     }
 
-    if (request.status === BoosterWithdrawalStatus.REJECTED || request.status === BoosterWithdrawalStatus.CANCELLED) {
-      return { request, alreadyRejected: true };
+    if (request.status === BoosterWithdrawalStatus.REJECTED) {
+      return { request, wallet: null, alreadyRejected: true };
+    }
+
+    if (request.status === BoosterWithdrawalStatus.CANCELLED) {
+      throw new Error('CANNOT_REJECT_CANCELLED: Cannot reject a withdrawal that was already cancelled');
     }
 
     // در صورتی که درخواست در وضعیت QUOTED باشد، هیچ وجهی در والت رزرو نشده است، لذا وضعیت مستقیماً لغو می‌شود
     if (request.status === BoosterWithdrawalStatus.QUOTED) {
-      const updatedRequest = await tx.boosterWithdrawalRequest.update({
-        where: { id: requestId },
+      const quotedCas = await tx.boosterWithdrawalRequest.updateMany({
+        where: { id: requestId, status: BoosterWithdrawalStatus.QUOTED },
         data: {
           status: BoosterWithdrawalStatus.CANCELLED,
           rejectionReason: effectiveReason,
         },
       });
+
+      if (quotedCas.count === 0) {
+        const latest = await tx.boosterWithdrawalRequest.findUnique({ where: { id: requestId } });
+        if (latest?.status === BoosterWithdrawalStatus.REJECTED) {
+          return { request: latest, wallet: null, alreadyRejected: true };
+        }
+        if (latest?.status === BoosterWithdrawalStatus.CANCELLED) {
+          throw new Error('CANNOT_REJECT_CANCELLED: Cannot reject a withdrawal that was already cancelled');
+        }
+        if (latest?.status === BoosterWithdrawalStatus.PAID) {
+          throw new Error('CANNOT_REJECT_PAID: Cannot reject a withdrawal that has already been paid out');
+        }
+        throw new Error('CONCURRENT_MUTATION_OR_ALREADY_SETTLED: Withdrawal request status changed concurrently');
+      }
+
+      const updatedRequest = await tx.boosterWithdrawalRequest.findUniqueOrThrow({ where: { id: requestId } });
 
       await tx.auditLog.create({
         data: {
@@ -1240,6 +1289,16 @@ export async function adminRejectWithdrawal(
     });
 
     if (casUpdate.count === 0) {
+      const latest = await tx.boosterWithdrawalRequest.findUnique({ where: { id: requestId } });
+      if (latest?.status === BoosterWithdrawalStatus.REJECTED) {
+        return { request: latest, wallet: null, alreadyRejected: true };
+      }
+      if (latest?.status === BoosterWithdrawalStatus.CANCELLED) {
+        throw new Error('CANNOT_REJECT_CANCELLED: Cannot reject a withdrawal that was already cancelled');
+      }
+      if (latest?.status === BoosterWithdrawalStatus.PAID) {
+        throw new Error('CANNOT_REJECT_PAID: Cannot reject a withdrawal that has already been paid out');
+      }
       throw new Error('CONCURRENT_MUTATION_OR_ALREADY_SETTLED: Withdrawal request status changed concurrently');
     }
 
@@ -1295,7 +1354,7 @@ export async function boosterCancelWithdrawal(
   boosterId: string,
   cancelReason: string = 'Cancelled by user'
 ) {
-  return await prisma.$transaction(async (tx) => {
+  return await runWithdrawalTxWithRetry(async (tx) => {
     const request = await tx.boosterWithdrawalRequest.findUnique({
       where: { id: requestId },
     });
@@ -1330,13 +1389,32 @@ export async function boosterCancelWithdrawal(
 
     // در صورتی که درخواست در وضعیت QUOTED باشد، هیچ وجهی در والت قفل نشده است
     if (request.status === BoosterWithdrawalStatus.QUOTED) {
-      const updated = await tx.boosterWithdrawalRequest.update({
-        where: { id: requestId },
+      const quotedCas = await tx.boosterWithdrawalRequest.updateMany({
+        where: { id: requestId, status: BoosterWithdrawalStatus.QUOTED },
         data: {
           status: BoosterWithdrawalStatus.CANCELLED,
           cancelReason,
         },
       });
+
+      if (quotedCas.count === 0) {
+        const latest = await tx.boosterWithdrawalRequest.findUnique({ where: { id: requestId } });
+        if (latest?.status === BoosterWithdrawalStatus.CANCELLED) {
+          return { request: latest, wallet: null, alreadyCancelled: true };
+        }
+        if (latest?.status === BoosterWithdrawalStatus.REJECTED) {
+          throw new Error('CANNOT_CANCEL_REJECTED: Cannot cancel a withdrawal that was already rejected');
+        }
+        if (latest?.status === BoosterWithdrawalStatus.PAID) {
+          throw new Error('CANNOT_CANCEL_PAID: Paid withdrawals cannot be cancelled');
+        }
+        if (latest?.status === BoosterWithdrawalStatus.PROCESSING) {
+          throw new Error('PROCESSING_LOCKED: Withdrawal is currently being processed by finance team and cannot be self-cancelled');
+        }
+        throw new Error('CONCURRENT_MUTATION_OR_ALREADY_SETTLED: Withdrawal request status changed concurrently');
+      }
+
+      const updated = await tx.boosterWithdrawalRequest.findUniqueOrThrow({ where: { id: requestId } });
 
       await tx.auditLog.create({
         data: {
@@ -1361,7 +1439,6 @@ export async function boosterCancelWithdrawal(
           in: [
             BoosterWithdrawalStatus.RESERVED,
             BoosterWithdrawalStatus.UNDER_ADMIN_REVIEW,
-            BoosterWithdrawalStatus.QUOTED,
             BoosterWithdrawalStatus.REQUESTED,
             BoosterWithdrawalStatus.USER_CONFIRMED,
           ],
@@ -1374,14 +1451,27 @@ export async function boosterCancelWithdrawal(
     });
 
     if (casUpdate.count === 0) {
+      const latest = await tx.boosterWithdrawalRequest.findUnique({ where: { id: requestId } });
+      if (latest?.status === BoosterWithdrawalStatus.CANCELLED) {
+        return { request: latest, wallet: null, alreadyCancelled: true };
+      }
+      if (latest?.status === BoosterWithdrawalStatus.REJECTED) {
+        throw new Error('CANNOT_CANCEL_REJECTED: Cannot cancel a withdrawal that was already rejected');
+      }
+      if (latest?.status === BoosterWithdrawalStatus.PAID) {
+        throw new Error('CANNOT_CANCEL_PAID: Paid withdrawals cannot be cancelled');
+      }
+      if (latest?.status === BoosterWithdrawalStatus.PROCESSING) {
+        throw new Error('PROCESSING_LOCKED: Withdrawal is currently being processed by finance team and cannot be self-cancelled');
+      }
       throw new Error('CONCURRENT_MUTATION_OR_ALREADY_SETTLED: Withdrawal request status changed concurrently');
     }
 
-    // آزادسازی قطعی وجوه رزرو شده دقیقا یک‌بار
+    // آزادسازی قطعی وجوه رزرو شده دقیقا یک‌بار برای بوستر مالک درخواست
     let updatedWallet = null;
     if (request.status === BoosterWithdrawalStatus.RESERVED || request.status === BoosterWithdrawalStatus.UNDER_ADMIN_REVIEW) {
       const rev = await reverseReservedCents(
-        boosterId,
+        request.boosterId,
         request.requestedUsdCents,
         cancelReason,
         {

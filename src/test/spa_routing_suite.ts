@@ -18,7 +18,9 @@ async function main() {
   assert(fs.existsSync('frontend/dist/index.html'), 'Run npm run build before production SPA tests');
   const entry = fs.readFileSync('frontend/dist/index.html', 'utf8');
   const source = fs.readFileSync('frontend/src/App.tsx', 'utf8');
-  const pages = [...source.matchAll(/path\s*=\s*"([^"]+)"/g)].map(match => match[1]).filter(value => value !== '*');
+  const pages = [...source.matchAll(/path\s*=\s*"([^"]+)"/g)]
+    .map(match => match[1])
+    .filter(value => value !== '*' && value !== '/legacy' && !value.startsWith('/legacy/'));
   check('routing test covers every concrete React page', pages.length >= 30);
   for (const page of pages) {
     for (const accept of ['text/html', '*/*']) {
@@ -44,7 +46,7 @@ async function main() {
   }
   for (const page of ['/legacy', '/legacy/orders']) {
     const response = await request(server).get(page);
-    check(`legacy remains available ${page}`, response.status === 200 && /html/.test(response.headers['content-type']) && response.text !== entry);
+    check(`legacy route cleanly redirects to / ${page}`, response.status === 302 && response.headers.location === '/');
   }
   const oauth = await request(server).get('/auth/discord');
   check('OAuth start still redirects to Discord without making a Discord request', oauth.status === 302 &&
