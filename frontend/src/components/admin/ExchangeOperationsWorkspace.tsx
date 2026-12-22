@@ -102,13 +102,13 @@ export const ExchangeOperationsWorkspace: React.FC = () => {
   // Settlements Data
   const [settlements, setSettlements] = useState<ExchangeSettlementItem[]>([]);
   const [settlementsTotal, setSettlementsTotal] = useState(0);
-  const [settlementsPage, setSettlementsPage] = useState(1);
+  const [_settlementsPage, setSettlementsPage] = useState(1);
   const [loadingSettlements, setLoadingSettlements] = useState(false);
 
   // Audit Logs Data
   const [auditLogs, setAuditLogs] = useState<any[]>([]);
   const [auditLogsTotal, setAuditLogsTotal] = useState(0);
-  const [auditLogsPage, setAuditLogsPage] = useState(1);
+  const [_auditLogsPage, setAuditLogsPage] = useState(1);
   const [loadingAudit, setLoadingAudit] = useState(false);
 
   // ─── Data Loaders ──────────────────────────────────────────────────────────
@@ -1337,9 +1337,9 @@ export const ExchangeOperationsWorkspace: React.FC = () => {
                         </span>
                       </td>
                       <td style={{ padding: '12px 10px' }}>
-                        {p.bankReceiptUrl ? (
+                        {(p.receiptUrl || (p as any).bankReceiptUrl) ? (
                           <a
-                            href={p.bankReceiptUrl}
+                            href={p.receiptUrl || (p as any).bankReceiptUrl}
                             target="_blank"
                             rel="noopener noreferrer"
                             style={{ color: '#38BDF8', fontSize: '0.8rem' }}

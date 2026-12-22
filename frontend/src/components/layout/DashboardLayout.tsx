@@ -1,13 +1,54 @@
-import React from 'react';
-import { Outlet, Link, useLocation } from 'react-router-dom';
-import { Header } from './Header';
-import { Footer } from './Footer';
+import React, { useState, useMemo } from 'react';
+import { Outlet, useNavigate } from 'react-router-dom';
 import { useAuth } from '../../hooks/useAuth';
 import { LoadingState } from '../ui/LoadingState';
+import { Header } from './Header';
+import { Footer } from './Footer';
+import { DashboardSidebar } from '../dashboard/layout/DashboardSidebar';
+import { DashboardHeader } from '../dashboard/layout/DashboardHeader';
+import { RewardsModal } from '../dashboard/RewardsModal';
+import type {
+  DashboardNotification,
+  DashboardUser,
+} from '../../types/dashboard';
 
 export const DashboardLayout: React.FC = () => {
-  const { user, status, hasRole } = useAuth();
-  const location = useLocation();
+  const { user, status, logout, loginUrl } = useAuth();
+  const navigate = useNavigate();
+
+  const [isMobileOpen, setIsMobileOpen] = useState(false);
+  const [isCollapsed, setIsCollapsed] = useState(false);
+  const [rewardsOpen, setRewardsOpen] = useState(false);
+  const [searchQuery, setSearchQuery] = useState('');
+  const [notifications, setNotifications] = useState<DashboardNotification[]>([]);
+
+  const currentUser: DashboardUser = useMemo(() => {
+    const primaryRole = (user?.roles?.[0] || 'member').toUpperCase();
+    const roleSummary = user?.roles?.length ? user.roles.slice(0, 2).join(' / ').toUpperCase() : 'MEMBER';
+    return {
+      id: user?.discordId || '',
+      username: user?.username || 'member',
+      displayName: user?.displayName || user?.username || 'Member',
+      avatarUrl: '',
+      role: primaryRole,
+      roleBadge: roleSummary,
+      vendorTier: user?.advertiserRank || 'G4X Member',
+      email: '',
+      discordTag: user?.username ? `@${user.username}` : '',
+      memberSince: '',
+    };
+  }, [user]);
+
+  const handleMarkAllRead = () => {
+    setNotifications((prev) => prev.map((n) => ({ ...n, read: true })));
+  };
+
+  React.useEffect(() => {
+    setIsMobileOpen(false);
+    setRewardsOpen(false);
+    setSearchQuery('');
+    setNotifications([]);
+  }, [user?.discordId]);
 
   if (status === 'loading') {
     return (
@@ -21,6 +62,7 @@ export const DashboardLayout: React.FC = () => {
     );
   }
 
+  // Enforce strict authentication gate on protected layout (never bypassed)
   if (status === 'unauthenticated' || !user) {
     return (
       <div style={{ display: 'flex', flexDirection: 'column', minHeight: '100vh' }}>
@@ -47,7 +89,7 @@ export const DashboardLayout: React.FC = () => {
               <p style={{ marginBottom: '2rem', fontSize: '0.9rem' }}>
                 You must sign in with your verified Discord account to access this section of the G4X Portal.
               </p>
-              <a href="/auth/discord" className="btn btn-cta" style={{ width: '100%' }}>
+              <a href={loginUrl} className="btn btn-cta" style={{ width: '100%' }}>
                 Sign In with Discord
               </a>
             </div>
@@ -59,228 +101,80 @@ export const DashboardLayout: React.FC = () => {
   }
 
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', minHeight: '100vh' }}>
-      <Header />
+    <div
+      style={{
+        display: 'flex',
+        minHeight: '100vh',
+        backgroundColor: 'transparent',
+        color: '#F4F4F5',
+        fontFamily: 'Inter, system-ui, sans-serif',
+      }}
+    >
+      <DashboardSidebar
+        isMobileOpen={isMobileOpen}
+        onMobileClose={() => setIsMobileOpen(false)}
+        onLearnMoreClick={() => setRewardsOpen(true)}
+        isCollapsed={isCollapsed}
+        onToggleCollapse={() => setIsCollapsed(!isCollapsed)}
+      />
+
       <div
         style={{
-          backgroundColor: 'var(--bg-surface)',
-          borderBottom: '1px solid var(--border-subtle)',
-          padding: '1.25rem 0',
+          flex: 1,
+          display: 'flex',
+          flexDirection: 'column',
+          minWidth: 0,
+          backgroundColor: 'transparent',
         }}
       >
-        <div className="container" style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: '1rem' }}>
-          <div>
-            <h1 style={{ fontSize: '1.4rem', fontWeight: 800 }}>Member Dashboard</h1>
-            <p style={{ fontSize: '0.85rem' }}>
-              Welcome back, <span style={{ color: 'var(--accent-lime)', fontWeight: 600 }}>{user.displayName || user.username}</span>
-            </p>
-          </div>
-        </div>
-      </div>
+        <DashboardHeader
+          user={currentUser}
+          notifications={notifications}
+          onMobileMenuToggle={() => setIsMobileOpen(true)}
+          onLogout={() => {
+            logout();
+            navigate('/');
+          }}
+          searchQuery={searchQuery}
+          onSearchChange={setSearchQuery}
+          onMarkAllNotificationsRead={handleMarkAllRead}
+        />
 
-      {/* Navigation Sub-bar */}
-      <div
-        style={{
-          backgroundColor: 'rgba(24, 21, 36, 0.5)',
-          borderBottom: '1px solid var(--border-subtle)',
-          padding: '0.5rem 0',
-        }}
-      >
-        <div className="container" style={{ display: 'flex', gap: '1rem', overflowX: 'auto', paddingBottom: '0.25rem' }}>
-          <Link
-            to="/dashboard"
-            style={{
-              padding: '0.4rem 0.8rem',
-              fontSize: '0.85rem',
-              fontWeight: 600,
-              color: location.pathname === '/dashboard' ? 'var(--accent-lime)' : 'var(--text-muted)',
-              borderBottom: location.pathname === '/dashboard' ? '2px solid var(--accent-lime)' : 'none',
-            }}
-          >
-            Overview
-          </Link>
-          <Link
-            to="/wallet"
-            style={{
-              padding: '0.4rem 0.8rem',
-              fontSize: '0.85rem',
-              fontWeight: 600,
-              color: location.pathname === '/wallet' ? 'var(--accent-lime)' : 'var(--text-muted)',
-            }}
-          >
-            Wallet
-          </Link>
-          <Link
-            to="/exchange"
-            style={{
-              padding: '0.4rem 0.8rem',
-              fontSize: '0.85rem',
-              fontWeight: 600,
-              color:
-                location.pathname === '/exchange' || location.pathname.startsWith('/exchange/transactions')
-                  ? 'var(--accent-lime)'
-                  : 'var(--text-muted)',
-              borderBottom:
-                location.pathname === '/exchange' || location.pathname.startsWith('/exchange/transactions')
-                  ? '2px solid var(--accent-lime)'
-                  : 'none',
-            }}
-          >
-            Exchange
-          </Link>
-          <Link
-            to="/exchange/dashboard"
-            style={{
-              padding: '0.4rem 0.8rem',
-              fontSize: '0.85rem',
-              fontWeight: 600,
-              color:
-                location.pathname.startsWith('/exchange/dashboard') ||
-                location.pathname.startsWith('/exchange/orders') ||
-                location.pathname.startsWith('/exchange/trades')
-                  ? 'var(--accent-lime)'
-                  : 'var(--text-muted)',
-              borderBottom:
-                location.pathname.startsWith('/exchange/dashboard') ||
-                location.pathname.startsWith('/exchange/orders') ||
-                location.pathname.startsWith('/exchange/trades')
-                  ? '2px solid var(--accent-lime)'
-                  : 'none',
-            }}
-          >
-            📊 Exchange Dashboard
-          </Link>
-          <Link
-            to="/profile"
-            style={{
-              padding: '0.4rem 0.8rem',
-              fontSize: '0.85rem',
-              fontWeight: 600,
-              color: location.pathname === '/profile' ? 'var(--accent-lime)' : 'var(--text-muted)',
-              borderBottom: location.pathname === '/profile' ? '2px solid var(--accent-lime)' : 'none',
-            }}
-          >
-            Profile &amp; Characters
-          </Link>
-          <Link
-            to="/booster/settings"
-            style={{
-              padding: '0.4rem 0.8rem',
-              fontSize: '0.85rem',
-              fontWeight: 600,
-              color: ['/booster/settings', '/settings'].includes(location.pathname) ? 'var(--accent-lime)' : 'var(--text-muted)',
-              borderBottom: ['/booster/settings', '/settings'].includes(location.pathname) ? '2px solid var(--accent-lime)' : 'none',
-            }}
-          >
-            Booster Hub
-          </Link>
-          {hasRole('advertiser', 'admin', 'owner', 'staff', 'manager', 'management') && (
-            <Link
-              to="/advertiser"
-              style={{
-                padding: '0.4rem 0.8rem',
-                fontSize: '0.85rem',
-                fontWeight: 600,
-                color: location.pathname === '/advertiser' ? 'var(--accent-lime)' : 'var(--text-muted)',
-                borderBottom: location.pathname === '/advertiser' ? '2px solid var(--accent-lime)' : 'none',
-              }}
-            >
-              📢 Advertiser Portal
-            </Link>
-          )}
-          {hasRole('advertiser', 'exchanger', 'staff', 'manager', 'management', 'admin', 'owner') && (
-            <Link
-              to="/discord-commands"
-              style={{
-                padding: '0.4rem 0.8rem',
-                fontSize: '0.85rem',
-                fontWeight: 600,
-                color: location.pathname === '/discord-commands' ? 'var(--accent-lime)' : 'var(--text-muted)',
-                borderBottom: location.pathname === '/discord-commands' ? '2px solid var(--accent-lime)' : 'none',
-              }}
-            >
-              Discord Commands
-            </Link>
-          )}
-          {hasRole('staff', 'manager', 'management', 'admin', 'owner') && (
-            <Link
-              to="/staff"
-              style={{
-                padding: '0.4rem 0.8rem',
-                fontSize: '0.85rem',
-                fontWeight: 600,
-                color: location.pathname === '/staff' ? 'var(--accent-lime)' : 'var(--text-muted)',
-                borderBottom: location.pathname === '/staff' ? '2px solid var(--accent-lime)' : 'none',
-              }}
-            >
-              Staff Portal
-            </Link>
-          )}
-          {hasRole('manager', 'management', 'admin', 'owner') && (
-            <Link
-              to="/management"
-              style={{
-                padding: '0.4rem 0.8rem',
-                fontSize: '0.85rem',
-                fontWeight: 600,
-                color: location.pathname === '/management' ? 'var(--accent-lime)' : 'var(--text-muted)',
-                borderBottom: location.pathname === '/management' ? '2px solid var(--accent-lime)' : 'none',
-              }}
-            >
-              Management
-            </Link>
-          )}
-          {hasRole('owner', 'admin', 'manager') && (
-            <Link
-              to="/KYCreview"
-              style={{
-                padding: '0.4rem 0.8rem',
-                fontSize: '0.85rem',
-                fontWeight: 600,
-                color: location.pathname === '/KYCreview' ? 'var(--accent-lime)' : 'var(--text-muted)',
-                borderBottom: location.pathname === '/KYCreview' ? '2px solid var(--accent-lime)' : 'none',
-              }}
-            >
-              KYC Review
-            </Link>
-          )}
-          {hasRole('admin', 'manager', 'management', 'owner') && (
-            <Link
-              to="/admin"
-              style={{
-                padding: '0.4rem 0.8rem',
-                fontSize: '0.85rem',
-                fontWeight: 600,
-                color: location.pathname.startsWith('/admin') ? 'var(--accent-lime)' : 'var(--text-muted)',
-                borderBottom: location.pathname.startsWith('/admin') ? '2px solid var(--accent-lime)' : 'none',
-              }}
-            >
-              Admin Hub
-            </Link>
-          )}
-          {hasRole('owner') && (
-            <Link
-              to="/owner"
-              style={{
-                padding: '0.4rem 0.8rem',
-                fontSize: '0.85rem',
-                fontWeight: 600,
-                color: location.pathname.startsWith('/owner') ? 'var(--accent-lime)' : 'var(--text-muted)',
-                borderBottom: location.pathname.startsWith('/owner') ? '2px solid var(--accent-lime)' : 'none',
-              }}
-            >
-              👑 Owner Portal
-            </Link>
-          )}
-        </div>
-      </div>
-
-      <main className="dashboard-main" style={{ flex: 1, padding: '2rem 0' }}>
-        <div className="container">
+        <main
+          style={{
+            flex: 1,
+            padding: '1.75rem 2rem',
+            width: '100%',
+            maxWidth: '1600px',
+            margin: '0 auto',
+            boxSizing: 'border-box',
+          }}
+          className="dashboard-main-content-container"
+        >
           <Outlet />
-        </div>
-      </main>
-      <Footer />
+        </main>
+      </div>
+
+      {rewardsOpen && (
+        <RewardsModal
+          advertiserRank={user?.advertiserRank}
+          onClose={() => setRewardsOpen(false)}
+        />
+      )}
+
+      <style>{`
+        @media (max-width: 768px) {
+          .dashboard-main-content-container {
+            padding: 1.25rem 0.85rem !important;
+          }
+        }
+        @media (max-width: 480px) {
+          .dashboard-main-content-container {
+            padding: 0.85rem 0.5rem !important;
+          }
+        }
+      `}</style>
     </div>
   );
 };
+export default DashboardLayout;

@@ -349,25 +349,33 @@ export async function ensureDefaultFinancialAccounts(): Promise<void> {
       where: { accountRef: item.accountRef },
     });
     if (!existing) {
-      await prisma.financialAccount.create({
-        data: {
-          accountRef: item.accountRef,
-          name: item.name,
-          category: item.category,
-          accountType: item.accountType,
-          currency: item.currency,
-          bankName: item.bankName,
-          accountNumber: item.accountNumber,
-          iban: item.iban,
-          cardNumber: item.cardNumber,
-          notes: item.notes,
-          openingBalance: BigInt(0),
-          currentBalance: BigInt(0),
-          reservedBalance: BigInt(0),
-          availableBalance: BigInt(0),
-          status: 'ACTIVE',
-        },
-      });
+      try {
+        await prisma.financialAccount.create({
+          data: {
+            accountRef: item.accountRef,
+            name: item.name,
+            category: item.category,
+            accountType: item.accountType,
+            currency: item.currency,
+            bankName: item.bankName,
+            accountNumber: item.accountNumber,
+            iban: item.iban,
+            cardNumber: item.cardNumber,
+            notes: item.notes,
+            openingBalance: BigInt(0),
+            currentBalance: BigInt(0),
+            reservedBalance: BigInt(0),
+            availableBalance: BigInt(0),
+            status: 'ACTIVE',
+          },
+        });
+      } catch (err: unknown) {
+        // Concurrent first-load requests on /owner?tab=finance can race creating the same default accountRef.
+        const prismaErr = err as { code?: string };
+        if (prismaErr?.code !== 'P2002') {
+          throw err;
+        }
+      }
     }
   }
 }

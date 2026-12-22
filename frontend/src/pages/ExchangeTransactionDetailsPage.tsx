@@ -35,7 +35,7 @@ import { getExchangeTransactionDetails } from '../services/exchangeMarketplace';
 export const ExchangeTransactionDetailsPage: React.FC = () => {
   const { tradeId } = useParams<{ tradeId: string }>();
   const navigate = useNavigate();
-  const { user } = useAuth();
+  const { user: _user } = useAuth();
 
   const [transaction, setTransaction] = useState<ExchangeTransactionDetailsItem | null>(null);
   const [loading, setLoading] = useState(true);

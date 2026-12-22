@@ -1,5 +1,7 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
+import { useAuth } from '../../hooks/useAuth';
 import { submitWalletWithdrawal } from '../../services/wallet';
+import { IdentityRequestTracker } from '../../utils/userStateGuard';
 
 interface WithdrawModalProps {
   isOpen: boolean;
@@ -22,18 +24,34 @@ export const WithdrawModal: React.FC<WithdrawModalProps> = ({
   defaultPayoutMethod = 'USDT_BEP20',
   onSuccess,
 }) => {
+  const { user, status } = useAuth();
+  const currentUserId = status === 'authenticated' ? user?.discordId ?? null : null;
+
+  const trackerRef = useRef(new IdentityRequestTracker());
+  if (trackerRef.current.getActiveUser() !== currentUserId) {
+    trackerRef.current.setActiveUser(currentUserId);
+  }
+
   const [amount, setAmount] = useState<string>('');
   const [destinationAddress, setDestinationAddress] = useState<string>(defaultPayoutAddress || '');
   const [payoutMethod, setPayoutMethod] = useState<'USDT_BEP20' | 'USDT_TRC20' | 'IRT_BANK'>('USDT_BEP20');
   const [notes, setNotes] = useState<string>('');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const submittingRef = React.useRef(false);
 
   useEffect(() => {
-    if (defaultPayoutAddress) {
-      setDestinationAddress(defaultPayoutAddress);
-    }
-  }, [defaultPayoutAddress]);
+    trackerRef.current.setActiveUser(currentUserId);
+    setAmount('');
+    setNotes('');
+    setError(null);
+    setLoading(false);
+    submittingRef.current = false;
+    setDestinationAddress(currentUserId ? defaultPayoutAddress || '' : '');
+    return () => {
+      trackerRef.current.invalidateAll();
+    };
+  }, [isOpen, defaultPayoutAddress, currentUserId]);
 
   useEffect(() => {
     if (defaultPayoutMethod) {
@@ -43,9 +61,9 @@ export const WithdrawModal: React.FC<WithdrawModalProps> = ({
     }
   }, [defaultPayoutMethod]);
 
-  if (!isOpen) return null;
+  if (!isOpen || !currentUserId) return null;
 
-  const availableFloat = parseFloat(availableUsd) || 0;
+  const availableFloat = parseFloat(String(availableUsd).replace(/[^0-9.-]/g, '')) || 0;
 
   const handleMaxClick = () => {
     setAmount(availableFloat.toFixed(2));
@@ -53,6 +71,7 @@ export const WithdrawModal: React.FC<WithdrawModalProps> = ({
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (submittingRef.current || loading || !currentUserId) return;
     setError(null);
 
     if (isFrozen) {
@@ -76,7 +95,9 @@ export const WithdrawModal: React.FC<WithdrawModalProps> = ({
       return;
     }
 
+    submittingRef.current = true;
     setLoading(true);
+    const req = trackerRef.current.begin('wallet-withdraw-submit', currentUserId);
     try {
       const res = await submitWalletWithdrawal({
         amountUsd: withdrawFloat,
@@ -84,14 +105,23 @@ export const WithdrawModal: React.FC<WithdrawModalProps> = ({
         payoutAddress: destinationAddress.trim(),
         notes: notes.trim() || undefined,
       });
+      if (!trackerRef.current.isCurrent('wallet-withdraw-submit', req.generation, req.expectedUserId)) {
+        return;
+      }
 
       const ref = res?.withdrawal?.ref || 'REQUESTED';
       onSuccess(`Withdrawal of $${withdrawFloat.toFixed(2)} requested successfully (Ref: ${ref}).`);
       onClose();
     } catch (err: any) {
+      if (!trackerRef.current.isCurrent('wallet-withdraw-submit', req.generation, req.expectedUserId)) {
+        return;
+      }
       setError(err?.message || (typeof err === 'string' ? err : 'Failed to submit withdrawal request.'));
     } finally {
-      setLoading(false);
+      if (trackerRef.current.isCurrent('wallet-withdraw-submit', req.generation, req.expectedUserId)) {
+        submittingRef.current = false;
+        setLoading(false);
+      }
     }
   };
 

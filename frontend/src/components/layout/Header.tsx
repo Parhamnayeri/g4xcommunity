@@ -1,16 +1,23 @@
 import React, { useState } from 'react';
-import { Link, useLocation } from 'react-router-dom';
+import { Link } from 'react-router-dom';
 import { Logo } from '../brand/Logo';
 import { useAuth } from '../../hooks/useAuth';
 import { Button } from '../ui/Button';
 
 export const Header: React.FC = () => {
-  const { user, status, logout, hasRole } = useAuth();
+  const { user, status, logout, hasRole, loginUrl } = useAuth();
   const [menuOpen, setMenuOpen] = useState(false);
   const [userDropdownOpen, setUserDropdownOpen] = useState(false);
-  const location = useLocation();
+  const [portalsDropdownOpen, setPortalsDropdownOpen] = useState(false);
 
-  const isNavActive = (path: string) => location.pathname === path;
+  const canWallet = hasRole('advertiser', 'exchanger', 'booster', 'pilot', 'staff', 'manager', 'management', 'admin', 'owner');
+  const canAdvertiser = hasRole('advertiser', 'admin', 'owner', 'staff', 'manager', 'management');
+  const canCommands = hasRole('advertiser', 'exchanger', 'staff', 'manager', 'management', 'admin', 'owner');
+  const canStaff = hasRole('staff', 'manager', 'management', 'admin', 'owner');
+  const canManagement = hasRole('manager', 'management', 'admin', 'owner');
+  const canKycReview = hasRole('owner', 'admin', 'manager', 'management');
+  const canAdmin = hasRole('admin', 'manager', 'management', 'owner');
+  const canOwner = hasRole('owner');
 
   return (
     <header
@@ -18,8 +25,9 @@ export const Header: React.FC = () => {
         position: 'sticky',
         top: 0,
         zIndex: 50,
-        backgroundColor: 'rgba(13, 11, 18, 0.92)',
-        backdropFilter: 'blur(12px)',
+        backgroundColor: 'rgba(13, 11, 18, 0.5)',
+        backdropFilter: 'blur(16px)',
+        WebkitBackdropFilter: 'blur(16px)',
         borderBottom: '1px solid var(--border-subtle)',
         transition: 'all 0.2s ease',
       }}
@@ -33,103 +41,274 @@ export const Header: React.FC = () => {
           height: '74px',
         }}
       >
-        {/* Left: Brand Logo */}
         <Logo />
 
-        {/* Center: Desktop Navigation Links */}
+        {/* Desktop Navigation Links */}
         <nav
           style={{
             display: 'flex',
             alignItems: 'center',
-            gap: '1.75rem',
+            gap: '1.25rem',
           }}
           className="desktop-nav"
         >
-          <Link
-            to="/"
-            style={{
-              fontSize: '0.92rem',
-              fontWeight: 600,
-              color: isNavActive('/') ? 'var(--accent-lime)' : 'var(--text-muted)',
-              transition: 'color var(--transition-fast)',
-            }}
-          >
+          <Link to="/" className="header-nav-link">
             Home
           </Link>
-          <a
-            href="/#services"
-            style={{
-              fontSize: '0.92rem',
-              fontWeight: 600,
-              color: 'var(--text-muted)',
-              transition: 'color var(--transition-fast)',
-            }}
-          >
+          <a href="/#services" className="header-nav-link">
             Services
           </a>
-          <a
-            href="/#recruitment"
-            style={{
-              fontSize: '0.92rem',
-              fontWeight: 600,
-              color: 'var(--text-muted)',
-              transition: 'color var(--transition-fast)',
-            }}
-          >
+          <a href="/#recruitment" className="header-nav-link">
             Join Team
           </a>
-          <Link
-            to="/exchange"
-            style={{
-              fontSize: '0.92rem',
-              fontWeight: 600,
-              color:
-                isNavActive('/exchange') || location.pathname.startsWith('/exchange/transactions')
-                  ? 'var(--accent-lime)'
-                  : 'var(--text-muted)',
-              transition: 'color var(--transition-fast)',
-            }}
-          >
-            Exchange
-          </Link>
-          <Link
-            to="/exchange/dashboard"
-            style={{
-              fontSize: '0.92rem',
-              fontWeight: 600,
-              color:
-                location.pathname.startsWith('/exchange/dashboard') ||
-                location.pathname.startsWith('/exchange/orders') ||
-                location.pathname.startsWith('/exchange/trades')
-                  ? 'var(--accent-lime)'
-                  : 'var(--text-muted)',
-              transition: 'color var(--transition-fast)',
-            }}
-          >
-            Exchange Dashboard
-          </Link>
-          <Link
-            to="/rules"
-            style={{
-              fontSize: '0.92rem',
-              fontWeight: 600,
-              color: isNavActive('/rules') ? 'var(--accent-lime)' : 'var(--text-muted)',
-              transition: 'color var(--transition-fast)',
-            }}
-          >
+          <Link to="/rules" className="header-nav-link">
             Rules
           </Link>
-          <Link
-            to="/privacy"
-            style={{
-              fontSize: '0.92rem',
-              fontWeight: 600,
-              color: isNavActive('/privacy') ? 'var(--accent-lime)' : 'var(--text-muted)',
-              transition: 'color var(--transition-fast)',
-            }}
-          >
+          <Link to="/privacy" className="header-nav-link">
             Privacy
           </Link>
+
+          {/* Role-Gated Portals Dropdown (Authenticated users only) */}
+          {status === 'authenticated' && user && (
+            <div
+              style={{ position: 'relative' }}
+              onMouseEnter={() => setPortalsDropdownOpen(true)}
+              onMouseLeave={() => setPortalsDropdownOpen(false)}
+            >
+              <button
+                type="button"
+                onClick={() => setPortalsDropdownOpen(!portalsDropdownOpen)}
+                className="header-nav-link"
+                style={{
+                  background: 'linear-gradient(135deg, rgba(124, 58, 237, 0.22), rgba(168, 85, 247, 0.12))',
+                  border: '1px solid rgba(168, 85, 247, 0.4)',
+                  borderRadius: '8px',
+                  color: '#f3e8ff',
+                  cursor: 'pointer',
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: '0.4rem',
+                  fontWeight: 700,
+                  padding: '0.4rem 0.85rem',
+                }}
+              >
+                <span style={{ fontSize: '1rem' }}>⚡</span>
+                <span>Portals</span>
+                <svg
+                  width="12"
+                  height="12"
+                  viewBox="0 0 20 20"
+                  fill="currentColor"
+                  style={{
+                    transform: portalsDropdownOpen ? 'rotate(180deg)' : 'none',
+                    transition: 'transform 0.2s ease',
+                  }}
+                >
+                  <path fillRule="evenodd" d="M5.293 7.293a1 1 0 011.414 0L10 10.586l3.293-3.293a1 1 0 111.414 1.414l-4 4a1 1 0 01-1.414 0l-4-4a1 1 0 010-1.414z" clipRule="evenodd" />
+                </svg>
+              </button>
+
+              {portalsDropdownOpen && (
+                <div
+                  style={{
+                    position: 'absolute',
+                    top: '100%',
+                    right: '-120px',
+                    paddingTop: '0.5rem',
+                    zIndex: 200,
+                    width: '620px',
+                    maxWidth: '90vw',
+                  }}
+                >
+                  <div
+                    style={{
+                      backgroundColor: '#120f1d',
+                      border: '1px solid rgba(168, 85, 247, 0.35)',
+                      borderRadius: '12px',
+                      boxShadow: '0 16px 40px rgba(0, 0, 0, 0.7), 0 0 20px rgba(124, 58, 237, 0.2)',
+                      padding: '1.25rem',
+                      display: 'grid',
+                      gridTemplateColumns: '1fr 1fr',
+                      gap: '1rem',
+                    }}
+                  >
+                    {/* Column 1: Core & Finance */}
+                    <div>
+                      <div style={{ fontSize: '0.72rem', fontWeight: 800, color: '#c084fc', textTransform: 'uppercase', letterSpacing: '0.08em', marginBottom: '0.5rem' }}>
+                        💼 Member &amp; Finance
+                      </div>
+                      <div style={{ display: 'flex', flexDirection: 'column', gap: '0.35rem' }}>
+                        <Link to="/dashboard" onClick={() => setPortalsDropdownOpen(false)} className="portal-dropdown-item">
+                          <span className="portal-icon">📊</span>
+                          <div>
+                            <div className="portal-title">Member Dashboard</div>
+                            <div className="portal-sub">Overview, earnings &amp; active orders</div>
+                          </div>
+                        </Link>
+                        {canWallet && (
+                          <>
+                            <Link to="/wallet" onClick={() => setPortalsDropdownOpen(false)} className="portal-dropdown-item">
+                              <span className="portal-icon">💰</span>
+                              <div>
+                                <div className="portal-title">Unified Wallet</div>
+                                <div className="portal-sub">Deposits, balances &amp; ledger</div>
+                              </div>
+                            </Link>
+                            <Link to="/withdraw" onClick={() => setPortalsDropdownOpen(false)} className="portal-dropdown-item">
+                              <span className="portal-icon">💳</span>
+                              <div>
+                                <div className="portal-title">Withdrawals</div>
+                                <div className="portal-sub">USDT BEP20 &amp; IRT payout rails</div>
+                              </div>
+                            </Link>
+                          </>
+                        )}
+                        <Link to="/profile" onClick={() => setPortalsDropdownOpen(false)} className="portal-dropdown-item">
+                          <span className="portal-icon">👤</span>
+                          <div>
+                            <div className="portal-title">Profile &amp; Characters</div>
+                            <div className="portal-sub">Identity, contacts &amp; WoW roster</div>
+                          </div>
+                        </Link>
+                        <Link to="/profile/kyc" onClick={() => setPortalsDropdownOpen(false)} className="portal-dropdown-item">
+                          <span className="portal-icon">🛡️</span>
+                          <div>
+                            <div className="portal-title">My KYC Verification</div>
+                            <div className="portal-sub">Submit &amp; check verification status</div>
+                          </div>
+                        </Link>
+                      </div>
+
+                      <div style={{ fontSize: '0.72rem', fontWeight: 800, color: '#38bdf8', textTransform: 'uppercase', letterSpacing: '0.08em', marginTop: '0.75rem', marginBottom: '0.5rem' }}>
+                        🛒 Marketplace &amp; Partners
+                      </div>
+                      <div style={{ display: 'flex', flexDirection: 'column', gap: '0.35rem' }}>
+                        <Link to="/exchange" onClick={() => setPortalsDropdownOpen(false)} className="portal-dropdown-item">
+                          <span className="portal-icon">🪙</span>
+                          <div>
+                            <div className="portal-title">Exchange Overview</div>
+                            <div className="portal-sub">Marketplace eligibility &amp; order book</div>
+                          </div>
+                        </Link>
+                        <Link to="/exchange/dashboard" onClick={() => setPortalsDropdownOpen(false)} className="portal-dropdown-item">
+                          <span className="portal-icon">💱</span>
+                          <div>
+                            <div className="portal-title">Exchange Trading Dashboard</div>
+                            <div className="portal-sub">Buy orders, sell offers &amp; trades</div>
+                          </div>
+                        </Link>
+                        {canAdvertiser && (
+                          <Link to="/advertiser" onClick={() => setPortalsDropdownOpen(false)} className="portal-dropdown-item">
+                            <span className="portal-icon">📢</span>
+                            <div>
+                              <div className="portal-title">Advertiser Portal</div>
+                              <div className="portal-sub">Create orders, rank &amp; funding</div>
+                            </div>
+                          </Link>
+                        )}
+                      </div>
+                    </div>
+
+                    {/* Column 2: Operations & Governance */}
+                    <div>
+                      <div style={{ fontSize: '0.72rem', fontWeight: 800, color: '#34d399', textTransform: 'uppercase', letterSpacing: '0.08em', marginBottom: '0.5rem' }}>
+                        ⚡ Operations
+                      </div>
+                      <div style={{ display: 'flex', flexDirection: 'column', gap: '0.35rem' }}>
+                        <Link to="/booster/settings" onClick={() => setPortalsDropdownOpen(false)} className="portal-dropdown-item">
+                          <span className="portal-icon">⚔️</span>
+                          <div>
+                            <div className="portal-title">Booster Hub</div>
+                            <div className="portal-sub">Cleared games, queue &amp; runs</div>
+                          </div>
+                        </Link>
+                        <Link to="/orders" onClick={() => setPortalsDropdownOpen(false)} className="portal-dropdown-item">
+                          <span className="portal-icon">📦</span>
+                          <div>
+                            <div className="portal-title">Order Workspace</div>
+                            <div className="portal-sub">Track execution &amp; assignments</div>
+                          </div>
+                        </Link>
+                        {canStaff && (
+                          <Link to="/staff" onClick={() => setPortalsDropdownOpen(false)} className="portal-dropdown-item">
+                            <span className="portal-icon">⚡</span>
+                            <div>
+                              <div className="portal-title">Staff Portal</div>
+                              <div className="portal-sub">Proof verification &amp; disputes</div>
+                            </div>
+                          </Link>
+                        )}
+                        {canManagement && (
+                          <Link to="/management" onClick={() => setPortalsDropdownOpen(false)} className="portal-dropdown-item">
+                            <span className="portal-icon">💼</span>
+                            <div>
+                              <div className="portal-title">Management Portal</div>
+                              <div className="portal-sub">Operations oversight &amp; rosters</div>
+                            </div>
+                          </Link>
+                        )}
+                        {canKycReview && (
+                          <Link to="/KYCreview" onClick={() => setPortalsDropdownOpen(false)} className="portal-dropdown-item">
+                            <span className="portal-icon">🔍</span>
+                            <div>
+                              <div className="portal-title">KYC Review</div>
+                              <div className="portal-sub">Protected identity review queue</div>
+                            </div>
+                          </Link>
+                        )}
+                      </div>
+
+                      {(canAdmin || canOwner || canCommands) && (
+                        <>
+                          <div style={{ fontSize: '0.72rem', fontWeight: 800, color: '#fbbf24', textTransform: 'uppercase', letterSpacing: '0.08em', marginTop: '0.75rem', marginBottom: '0.5rem' }}>
+                            👑 Administration &amp; Tools
+                          </div>
+                          <div style={{ display: 'flex', flexDirection: 'column', gap: '0.35rem' }}>
+                            {canAdmin && (
+                              <Link to="/admin" onClick={() => setPortalsDropdownOpen(false)} className="portal-dropdown-item">
+                                <span className="portal-icon">🛡️</span>
+                                <div>
+                                  <div className="portal-title">Admin Hub</div>
+                                  <div className="portal-sub">Users, queues &amp; financial oversight</div>
+                                </div>
+                              </Link>
+                            )}
+                            {canOwner && (
+                              <>
+                                <Link to="/owner" onClick={() => setPortalsDropdownOpen(false)} className="portal-dropdown-item" style={{ borderLeft: '2px solid #fbbf24' }}>
+                                  <span className="portal-icon">👑</span>
+                                  <div>
+                                    <div className="portal-title" style={{ color: '#fbbf24' }}>Owner Portal</div>
+                                    <div className="portal-sub">Executive governance &amp; security</div>
+                                  </div>
+                                </Link>
+                                <Link to="/owner/finance" onClick={() => setPortalsDropdownOpen(false)} className="portal-dropdown-item" style={{ borderLeft: '2px solid #fbbf24' }}>
+                                  <span className="portal-icon">🏛️</span>
+                                  <div>
+                                    <div className="portal-title" style={{ color: '#fbbf24' }}>Owner Finance Center</div>
+                                    <div className="portal-sub">Accounts, transfers &amp; integrity</div>
+                                  </div>
+                                </Link>
+                              </>
+                            )}
+                            {canCommands && (
+                              <Link to="/discord-commands" onClick={() => setPortalsDropdownOpen(false)} className="portal-dropdown-item">
+                                <span className="portal-icon">🤖</span>
+                                <div>
+                                  <div className="portal-title">Discord Commands</div>
+                                  <div className="portal-sub">Role-authorized bot command catalog</div>
+                                </div>
+                              </Link>
+                            )}
+                          </div>
+                        </>
+                      )}
+                    </div>
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
         </nav>
 
         {/* Right: Auth State / Discord Profile */}
@@ -164,7 +343,6 @@ export const Header: React.FC = () => {
                 }}
                 aria-expanded={userDropdownOpen}
               >
-                {/* User Avatar Placeholder or initials */}
                 <div
                   style={{
                     width: '30px',
@@ -217,7 +395,6 @@ export const Header: React.FC = () => {
                 </svg>
               </button>
 
-              {/* User Dropdown Menu */}
               {userDropdownOpen && (
                 <div
                   style={{
@@ -248,6 +425,7 @@ export const Header: React.FC = () => {
 
                   <Link
                     to="/dashboard"
+                    onClick={() => setUserDropdownOpen(false)}
                     style={{
                       display: 'flex',
                       alignItems: 'center',
@@ -256,10 +434,7 @@ export const Header: React.FC = () => {
                       borderRadius: 'var(--radius-sm)',
                       fontSize: '0.85rem',
                       color: 'var(--text-primary)',
-                      transition: 'background 0.15s ease',
                     }}
-                    onMouseEnter={(e) => (e.currentTarget.style.backgroundColor = 'var(--bg-surface-hover)')}
-                    onMouseLeave={(e) => (e.currentTarget.style.backgroundColor = 'transparent')}
                   >
                     Portal Overview
                   </Link>
@@ -275,10 +450,7 @@ export const Header: React.FC = () => {
                       borderRadius: 'var(--radius-sm)',
                       fontSize: '0.85rem',
                       color: '#FACC15',
-                      transition: 'background 0.15s ease',
                     }}
-                    onMouseEnter={(e) => (e.currentTarget.style.backgroundColor = 'var(--bg-surface-hover)')}
-                    onMouseLeave={(e) => (e.currentTarget.style.backgroundColor = 'transparent')}
                   >
                     💱 Exchange
                   </Link>
@@ -294,15 +466,12 @@ export const Header: React.FC = () => {
                       borderRadius: 'var(--radius-sm)',
                       fontSize: '0.85rem',
                       color: '#38BDF8',
-                      transition: 'background 0.15s ease',
                     }}
-                    onMouseEnter={(e) => (e.currentTarget.style.backgroundColor = 'var(--bg-surface-hover)')}
-                    onMouseLeave={(e) => (e.currentTarget.style.backgroundColor = 'transparent')}
                   >
                     📊 Exchange Dashboard
                   </Link>
 
-                  {hasRole('advertiser', 'admin', 'owner', 'staff', 'manager', 'management') && (
+                  {canAdvertiser && (
                     <Link
                       to="/advertiser"
                       onClick={() => setUserDropdownOpen(false)}
@@ -314,16 +483,13 @@ export const Header: React.FC = () => {
                         borderRadius: 'var(--radius-sm)',
                         fontSize: '0.85rem',
                         color: 'var(--accent-lime)',
-                        transition: 'background 0.15s ease',
                       }}
-                      onMouseEnter={(e) => (e.currentTarget.style.backgroundColor = 'var(--bg-surface-hover)')}
-                      onMouseLeave={(e) => (e.currentTarget.style.backgroundColor = 'transparent')}
                     >
                       📢 Advertiser Portal
                     </Link>
                   )}
 
-                  {hasRole('advertiser', 'exchanger', 'staff', 'manager', 'management', 'admin', 'owner') && (
+                  {canCommands && (
                     <Link
                       to="/discord-commands"
                       onClick={() => setUserDropdownOpen(false)}
@@ -335,10 +501,7 @@ export const Header: React.FC = () => {
                         borderRadius: 'var(--radius-sm)',
                         fontSize: '0.85rem',
                         color: 'var(--accent-lime)',
-                        transition: 'background 0.15s ease',
                       }}
-                      onMouseEnter={(e) => (e.currentTarget.style.backgroundColor = 'var(--bg-surface-hover)')}
-                      onMouseLeave={(e) => (e.currentTarget.style.backgroundColor = 'transparent')}
                     >
                       🤖 Discord Commands
                     </Link>
@@ -363,10 +526,7 @@ export const Header: React.FC = () => {
                       border: 'none',
                       cursor: 'pointer',
                       textAlign: 'left',
-                      transition: 'background 0.15s ease',
                     }}
-                    onMouseEnter={(e) => (e.currentTarget.style.backgroundColor = 'rgba(239, 68, 68, 0.1)')}
-                    onMouseLeave={(e) => (e.currentTarget.style.backgroundColor = 'transparent')}
                   >
                     Sign Out
                   </button>
@@ -374,7 +534,7 @@ export const Header: React.FC = () => {
               )}
             </div>
           ) : (
-            <a href="/auth/discord" style={{ textDecoration: 'none' }}>
+            <a href={loginUrl} style={{ textDecoration: 'none' }}>
               <Button
                 variant="purple"
                 size="sm"
@@ -389,7 +549,6 @@ export const Header: React.FC = () => {
             </a>
           )}
 
-          {/* Mobile hamburger menu button */}
           <button
             type="button"
             className="mobile-toggle"
@@ -427,70 +586,169 @@ export const Header: React.FC = () => {
             gap: '1rem',
           }}
         >
-          <Link
-            to="/"
-            onClick={() => setMenuOpen(false)}
-            style={{ fontSize: '1rem', fontWeight: 600, color: 'var(--text-primary)' }}
-          >
+          <Link to="/" onClick={() => setMenuOpen(false)} className="mobile-nav-link">
             Home
           </Link>
-          <a
-            href="/#services"
-            onClick={() => setMenuOpen(false)}
-            style={{ fontSize: '1rem', fontWeight: 600, color: 'var(--text-primary)' }}
-          >
+          <a href="/#services" onClick={() => setMenuOpen(false)} className="mobile-nav-link">
             Supported Services
           </a>
-          <a
-            href="/#recruitment"
-            onClick={() => setMenuOpen(false)}
-            style={{ fontSize: '1rem', fontWeight: 600, color: 'var(--text-primary)' }}
-          >
+          <a href="/#recruitment" onClick={() => setMenuOpen(false)} className="mobile-nav-link">
             Join the Team
           </a>
-          <Link
-            to="/exchange"
-            onClick={() => setMenuOpen(false)}
-            style={{ fontSize: '1rem', fontWeight: 600, color: '#FACC15' }}
-          >
-            💱 Exchange
-          </Link>
-          {user && (
-            <Link
-              to="/exchange/dashboard"
-              onClick={() => setMenuOpen(false)}
-              style={{ fontSize: '1rem', fontWeight: 600, color: '#38BDF8' }}
-            >
-              📊 Exchange Dashboard
-            </Link>
-          )}
-          <Link
-            to="/rules"
-            onClick={() => setMenuOpen(false)}
-            style={{ fontSize: '1rem', fontWeight: 600, color: 'var(--text-primary)' }}
-          >
+          <Link to="/rules" onClick={() => setMenuOpen(false)} className="mobile-nav-link">
             Rules &amp; Guidelines
           </Link>
-          <Link
-            to="/privacy"
-            onClick={() => setMenuOpen(false)}
-            style={{ fontSize: '1rem', fontWeight: 600, color: 'var(--text-primary)' }}
-          >
+          <Link to="/privacy" onClick={() => setMenuOpen(false)} className="mobile-nav-link">
             Privacy Policy
           </Link>
-          {hasRole('advertiser', 'exchanger', 'staff', 'manager', 'management', 'admin', 'owner') && (
-            <Link
-              to="/discord-commands"
-              onClick={() => setMenuOpen(false)}
-              style={{ fontSize: '1rem', fontWeight: 600, color: 'var(--accent-lime)' }}
-            >
+          {canCommands && (
+            <Link to="/discord-commands" onClick={() => setMenuOpen(false)} className="mobile-nav-link">
               🤖 Discord Commands Guide
             </Link>
+          )}
+          {status === 'authenticated' && user && (
+            <div style={{ borderTop: '1px solid rgba(255,255,255,0.08)', paddingTop: '0.75rem', marginTop: '0.25rem' }}>
+              <div style={{ fontSize: '0.8rem', fontWeight: 800, color: 'var(--accent-lime)', marginBottom: '0.5rem' }}>
+                ⚡ Authorized Portals
+              </div>
+              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0.5rem' }}>
+                <Link to="/dashboard" onClick={() => setMenuOpen(false)} className="mobile-nav-link" style={{ fontSize: '0.85rem' }}>
+                  📊 Dashboard
+                </Link>
+                {canWallet && (
+                  <>
+                    <Link to="/wallet" onClick={() => setMenuOpen(false)} className="mobile-nav-link" style={{ fontSize: '0.85rem' }}>
+                      💰 Wallet
+                    </Link>
+                    <Link to="/withdraw" onClick={() => setMenuOpen(false)} className="mobile-nav-link" style={{ fontSize: '0.85rem' }}>
+                      💳 Withdraw
+                    </Link>
+                  </>
+                )}
+                <Link to="/exchange/dashboard" onClick={() => setMenuOpen(false)} className="mobile-nav-link" style={{ fontSize: '0.85rem' }}>
+                  🪙 Exchange Dash
+                </Link>
+                {canAdvertiser && (
+                  <Link to="/advertiser" onClick={() => setMenuOpen(false)} className="mobile-nav-link" style={{ fontSize: '0.85rem' }}>
+                    📢 Advertiser
+                  </Link>
+                )}
+                <Link to="/orders" onClick={() => setMenuOpen(false)} className="mobile-nav-link" style={{ fontSize: '0.85rem' }}>
+                  📦 Orders
+                </Link>
+                {canStaff && (
+                  <Link to="/staff" onClick={() => setMenuOpen(false)} className="mobile-nav-link" style={{ fontSize: '0.85rem' }}>
+                    ⚡ Staff
+                  </Link>
+                )}
+                {canManagement && (
+                  <Link to="/management" onClick={() => setMenuOpen(false)} className="mobile-nav-link" style={{ fontSize: '0.85rem' }}>
+                    💼 Management
+                  </Link>
+                )}
+                {canKycReview && (
+                  <Link to="/KYCreview" onClick={() => setMenuOpen(false)} className="mobile-nav-link" style={{ fontSize: '0.85rem' }}>
+                    🔍 KYC Review
+                  </Link>
+                )}
+                {canAdmin && (
+                  <Link to="/admin" onClick={() => setMenuOpen(false)} className="mobile-nav-link" style={{ fontSize: '0.85rem' }}>
+                    🛡️ Admin
+                  </Link>
+                )}
+                {canOwner && (
+                  <Link to="/owner" onClick={() => setMenuOpen(false)} className="mobile-nav-link" style={{ fontSize: '0.85rem', color: '#fbbf24' }}>
+                    👑 Owner
+                  </Link>
+                )}
+              </div>
+            </div>
           )}
         </div>
       )}
 
       <style>{`
+        .portal-dropdown-item {
+          display: flex;
+          align-items: center;
+          gap: 0.65rem;
+          padding: 0.45rem 0.6rem;
+          border-radius: 8px;
+          text-decoration: none;
+          background: rgba(255, 255, 255, 0.02);
+          border: 1px solid rgba(255, 255, 255, 0.04);
+          transition: all 0.18s ease;
+        }
+        .portal-dropdown-item:hover {
+          background: rgba(168, 85, 247, 0.15);
+          border-color: rgba(168, 85, 247, 0.35);
+          transform: translateX(-2px);
+        }
+        .portal-icon {
+          font-size: 1.15rem;
+          flex-shrink: 0;
+        }
+        .portal-title {
+          font-size: 0.8rem;
+          font-weight: 700;
+          color: #ffffff;
+          line-height: 1.2;
+        }
+        .portal-sub {
+          font-size: 0.68rem;
+          color: var(--text-muted);
+          margin-top: 2px;
+        }
+        .header-nav-link {
+          position: relative;
+          font-size: 0.92rem;
+          font-weight: 600;
+          color: rgba(255, 255, 255, 0.8) !important;
+          text-decoration: none;
+          padding: 0.4rem 0.75rem;
+          border-radius: 8px;
+          transition: all 0.22s cubic-bezier(0.16, 1, 0.3, 1);
+          display: inline-flex;
+          align-items: center;
+        }
+        .header-nav-link:hover {
+          color: #c084fc !important;
+          background: rgba(168, 85, 247, 0.12);
+          text-shadow: 0 0 12px rgba(192, 132, 252, 0.75), 0 0 24px rgba(168, 85, 247, 0.45);
+          transform: translateY(-1px);
+        }
+        .header-nav-link::after {
+          content: '';
+          position: absolute;
+          bottom: 2px;
+          left: 50%;
+          transform: translateX(-50%) scaleX(0);
+          width: 65%;
+          height: 2px;
+          background: linear-gradient(90deg, transparent, #c084fc, transparent);
+          border-radius: 9999px;
+          box-shadow: 0 0 8px rgba(168, 85, 247, 0.8);
+          transition: transform 0.25s cubic-bezier(0.16, 1, 0.3, 1);
+          pointer-events: none;
+        }
+        .header-nav-link:hover::after {
+          transform: translateX(-50%) scaleX(1);
+        }
+        .mobile-nav-link {
+          font-size: 1rem;
+          font-weight: 600;
+          color: rgba(255, 255, 255, 0.82) !important;
+          text-decoration: none;
+          padding: 0.5rem 0.75rem;
+          border-radius: 8px;
+          transition: all 0.2s ease;
+          display: block;
+        }
+        .mobile-nav-link:hover {
+          color: #c084fc !important;
+          background: rgba(168, 85, 247, 0.15);
+          text-shadow: 0 0 10px rgba(192, 132, 252, 0.6);
+        }
         @media (max-width: 768px) {
           .desktop-nav {
             display: none !important;

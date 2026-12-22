@@ -20,8 +20,12 @@ import {
 /**
  * Fetch authoritative WalletV2 overview, separated breakdown, rates, and bank details
  */
-export async function fetchWalletOverview(): Promise<WalletOverviewResponse> {
-  return await apiRequest<WalletOverviewResponse>('/api/wallet/overview');
+export async function fetchWalletOverview(
+  options?: { signal?: AbortSignal }
+): Promise<WalletOverviewResponse> {
+  return await apiRequest<WalletOverviewResponse>('/api/wallet/overview', {
+    signal: options?.signal,
+  });
 }
 
 /**
@@ -30,6 +34,7 @@ export async function fetchWalletOverview(): Promise<WalletOverviewResponse> {
 export async function fetchIrtQuote(options: {
   amountCents?: number;
   amountToman?: number;
+  signal?: AbortSignal;
 }): Promise<IrtQuoteResponse> {
   const params = new URLSearchParams();
   if (options.amountCents !== undefined) {
@@ -38,7 +43,9 @@ export async function fetchIrtQuote(options: {
   if (options.amountToman !== undefined) {
     params.set('amountToman', String(options.amountToman));
   }
-  return await apiRequest<IrtQuoteResponse>(`/api/wallet/quote/irt?${params.toString()}`);
+  return await apiRequest<IrtQuoteResponse>(`/api/wallet/quote/irt?${params.toString()}`, {
+    signal: options.signal,
+  });
 }
 
 /**
@@ -71,10 +78,12 @@ export async function submitIrtDepositRequest(
  */
 export async function fetchDepositHistory(
   page = 1,
-  limit = 10
+  limit = 10,
+  options?: { signal?: AbortSignal }
 ): Promise<DepositHistoryResponse> {
   return await apiRequest<DepositHistoryResponse>(
-    `/api/wallet/deposits?page=${page}&limit=${limit}`
+    `/api/wallet/deposits?page=${page}&limit=${limit}`,
+    { signal: options?.signal }
   );
 }
 
@@ -83,10 +92,12 @@ export async function fetchDepositHistory(
  */
 export async function fetchLedgerActivity(
   page = 1,
-  limit = 10
+  limit = 10,
+  options?: { signal?: AbortSignal }
 ): Promise<LedgerHistoryResponse> {
   return await apiRequest<LedgerHistoryResponse>(
-    `/api/wallet/ledger?page=${page}&limit=${limit}`
+    `/api/wallet/ledger?page=${page}&limit=${limit}`,
+    { signal: options?.signal }
   );
 }
 

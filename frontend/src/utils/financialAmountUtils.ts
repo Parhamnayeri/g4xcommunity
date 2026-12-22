@@ -132,3 +132,12 @@ export function maskSensitiveIdentifier(value: string | null | undefined): strin
   if (clean.length <= 4) return '••••';
   return `•••• ${clean.slice(-4)}`;
 }
+
+export function formatUsdDisplay(raw?: string | null): string {
+  const trimmed = (raw || '').trim();
+  if (!trimmed) return '$0.00';
+  if (trimmed.startsWith('$') || trimmed.startsWith('-$')) return trimmed;
+  if (trimmed.startsWith('-')) return `-$${trimmed.slice(1)}`;
+  return `$${trimmed}`;
+}
+

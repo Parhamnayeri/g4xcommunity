@@ -20,6 +20,7 @@ export interface Game {
   description?: string | null;
   sortOrder?: number;
   isActive: boolean;
+  imageUrl?: string | null;
   services?: GameService[];
 }
 

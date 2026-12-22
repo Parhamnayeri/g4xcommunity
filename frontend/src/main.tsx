@@ -4,6 +4,7 @@ import App from './App';
 import './styles/tokens.css';
 import './styles/global.css';
 import './styles/components.css';
+import './styles/exchangeOverview.css';
 
 const rootElement = document.getElementById('root');
 if (!rootElement) {

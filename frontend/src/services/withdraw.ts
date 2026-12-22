@@ -61,19 +61,24 @@ export async function cancelWithdrawalRequest(
   });
 }
 
-export async function fetchWithdrawalHistory(params: {
-  page?: number;
-  limit?: number;
-  status?: string;
-  payoutMethod?: string;
-} = {}): Promise<WithdrawalHistoryResponse> {
+export async function fetchWithdrawalHistory(
+  params: {
+    page?: number;
+    limit?: number;
+    status?: string;
+    payoutMethod?: string;
+  } = {},
+  options?: { signal?: AbortSignal }
+): Promise<WithdrawalHistoryResponse> {
   const query = new URLSearchParams();
   if (params.page) query.set('page', String(params.page));
   if (params.limit) query.set('limit', String(params.limit));
   if (params.status && params.status !== 'ALL') query.set('status', params.status);
   if (params.payoutMethod && params.payoutMethod !== 'ALL') query.set('payoutMethod', params.payoutMethod);
 
-  return await apiRequest<WithdrawalHistoryResponse>(`/api/withdrawals/history?${query.toString()}`);
+  return await apiRequest<WithdrawalHistoryResponse>(`/api/withdrawals/history?${query.toString()}`, {
+    signal: options?.signal,
+  });
 }
 
 export async function fetchOwnerTreasury(): Promise<{
